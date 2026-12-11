@@ -1784,9 +1784,9 @@ fn say_drained() {
     }
 }
 
-/// Breakable-glass alpha prepass pixel shader that crashes AMD's `amdxc64`
-/// shader compiler on RX 9060 XT / 9070 XT (RDNA 3/4). Skipped automatically
-/// on AMD GPUs unless `LARP_AMD_GLASS_PREPASS=1`.
+/// Breakable-glass alpha prepass pixel shader reported to crash AMD's
+/// `amdxc64` compiler on RX 9060 XT / 9070 XT. The workaround is scoped to
+/// those RX 9000 PCI device IDs, not every AMD card.
 const AMD_GLASS_PREPASS: &str = "cad3ecfdcdcf2a7d";
 
 /// Shader hashes whose pipelines are skipped via `LARP_LEAVE_OUT=<hash>[,...]`.
@@ -1807,9 +1807,13 @@ fn amd_glass_left_out(shaders: &[Arc<Shader>]) -> bool {
     if *KEEP.get_or_init(|| std::env::var_os("LARP_AMD_GLASS_PREPASS").is_some_and(|v| v == "1")) {
         return false;
     }
-    static IS_AMD: OnceLock<bool> = OnceLock::new();
-    let is_amd = *IS_AMD.get_or_init(|| crate::host::host().is_some_and(|h| h.is_amd()));
-    is_amd && shaders.iter().any(|s| s.hash.eq_ignore_ascii_case(AMD_GLASS_PREPASS))
+    static AFFECTED_CARD: OnceLock<bool> = OnceLock::new();
+    let affected = *AFFECTED_CARD.get_or_init(|| {
+        crate::host::host()
+            .and_then(|h| h.adapter_ids())
+            .is_some_and(|(vendor, device)| vendor == 0x1002 && amd_rx9000(device))
+    });
+    affected && shaders.iter().any(|s| s.hash.eq_ignore_ascii_case(AMD_GLASS_PREPASS))
 }
 
 /// Mesh program at whose `DispatchMesh` AMD's RX 9000 driver loses the device
@@ -1896,9 +1900,12 @@ fn say_left_out() {
             }
         }
         let glass_kept = std::env::var_os("LARP_AMD_GLASS_PREPASS").is_some_and(|v| v == "1");
-        if crate::host::host().is_some_and(|h| h.is_amd()) && !glass_kept {
+        let affected_glass_card = crate::host::host()
+            .and_then(|h| h.adapter_ids())
+            .is_some_and(|(vendor, device)| vendor == 0x1002 && amd_rx9000(device));
+        if affected_glass_card && !glass_kept {
             out.push(format!(
-                "{AMD_GLASS_PREPASS} (AMD amdxc64 breakable-glass prepass crash workaround, LARP_AMD_GLASS_PREPASS=1 keeps it)"
+                "{AMD_GLASS_PREPASS} (RX 9000 amdxc64 breakable-glass prepass workaround)"
             ));
         }
         if out.is_empty() {
