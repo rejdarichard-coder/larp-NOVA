@@ -471,7 +471,12 @@ impl HostHeap {
             // The title's slots end where the translator was told.
             let end = title_end(size);
             if count > end {
-                tracing::warn!(count, end, "host view heap: title slots past {end} read a null slot");
+                tracing::warn!(
+                    count,
+                    end,
+                    missing = count - end,
+                    "host view heap: title slots past {end} read a null slot; those descriptors cannot be represented in this heap layout"
+                );
             }
             let fitted = count.min(end);
             match make(size) {
