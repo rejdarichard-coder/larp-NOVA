@@ -194,3 +194,20 @@ The first `gpu_card_times=on` capture successfully identified a stable graphics 
 
 The profiler hash is the first 16 hexadecimal digits of the BLAKE3 of the title's original shader container, the same hash used by `LARP_SHADER_SAVE`. `crates/larp-gpu/src/pipeline.rs` now allows `LARP_SHADER_SAVE_HASHES` to filter the existing `LARP_SHADER_SAVE` directory to selected hashes. For this session, capture only pixel shader `456f02b52910aabc` (and its translated DXIL) to avoid dumping every title shader. Then inspect the original container, translated bindings and instruction profile before writing any replacement.
 
+## DoF composite shader experiment (2026-12-11)
+
+The profiled pixel program `456f02b52910aabc` is `PS_CompositeIndirectDrawBlend`, the depth-of-field bicubic B-spline composite, paired with `e732a8b4bea4c0dd` (`VS_TileGridDefaultPass`). The user supplied original Xbox DXIL container and translated host DXIL; both are preserved outside the repository for reference.
+
+An opt-in HLSL implementation was ported from `skuza-oss/vodka` commit `8c65543e1b02bdb7c3c84e28a6f285f5685c7121` (GPL-3.0-or-later). It is deliberately not default because that upstream release documents NVIDIA-only testing; this LARP-NOVA test must validate on the user's RX 7800 XT. The shader adds:
+- an early discard when the sampled CoC bias mathematically forces alpha to zero, skipping DoF buffer / depth loads, CoC math, bokeh taps, and a blend write;
+- a near-field branch that derives alpha directly and avoids depth/physical-CoC work;
+- discard of remaining alpha-zero pixels instead of a transparent blended write;
+- vectorized constant-buffer loads and less redundant B-spline offset arithmetic.
+
+`dof_composite=experimental` sets `LARP_DOF_COMPOSITE=1`; `shader_replace::apply` only permits this replacement for the exact pixel hash. The compiled portable and uncapped DXIL variants are both packaged, but the default is `off`. All other replacements and the existing translator remain unchanged.
+
+Validation plan on RX 7800 XT:
+1. Run the opt-in replacement with FSR Performance, XeSS 2x, RT on, uncapped heap, and drawn hold unchanged; check lighting, bokeh, edge transitions, transparent pixels and all scenes.
+2. Capture an unprofiled run in the same route and compare title FPS, frametimes and DoF quality against the translated baseline. The profiler's ~4.6–4.85 ms shader cost is the target; do not claim a gain until hardware A/B proves it.
+3. If any image artifact or crash appears, set `dof_composite=off` and relaunch. The shader is opt-in specifically because AMD behavior is not yet validated.
+

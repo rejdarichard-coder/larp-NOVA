@@ -640,7 +640,22 @@ fn with_views(host: &HostShader, views: &[View]) -> Result<HostShader, String> {
 /// Puts the replacement for program `hash` of `stage`, if the folder has a
 /// usable one, in place of `host`'s code, with the structure views it
 /// declares added to the interface. The file's path when it did.
+const EXPERIMENTAL_DOF_HASH: &str = "456f02b52910aabc";
+
+/// Whether the user explicitly enabled the experimental DoF composite replacement.
+fn dof_composite_enabled() -> bool {
+    static ENABLED: OnceLock<bool> = OnceLock::new();
+    *ENABLED.get_or_init(|| std::env::var("LARP_DOF_COMPOSITE").is_ok_and(|value| value == "1"))
+}
+
+fn replacement_enabled(hash: &str, stage: &str, dof_enabled: bool) -> bool {
+    hash != EXPERIMENTAL_DOF_HASH || stage != "pixel" || dof_enabled
+}
+
 pub fn apply(hash: &str, stage: &str, host: &mut HostShader) -> Option<&'static Path> {
+    if !replacement_enabled(hash, stage, dof_composite_enabled()) {
+        return None;
+    }
     let file = file(hash, stage)?;
     // The portable replacement files preserve the 1,000,000-slot layout.
     // If the host successfully probes a 2^21-slot heap, use only the matching
@@ -898,6 +913,17 @@ pub(crate) fn report() {
 mod folder_tests {
     use super::folders;
     use std::path::Path;
+
+    #[test]
+    fn dof_composite_replacement_is_opt_in_and_hash_scoped() {
+        use super::{replacement_enabled, EXPERIMENTAL_DOF_HASH};
+
+        assert!(!replacement_enabled(EXPERIMENTAL_DOF_HASH, "pixel", false));
+        assert!(replacement_enabled(EXPERIMENTAL_DOF_HASH, "pixel", true));
+        assert!(replacement_enabled("e732a8b4bea4c0dd", "vertex", false));
+        assert!(replacement_enabled(EXPERIMENTAL_DOF_HASH, "vertex", false));
+        assert!(replacement_enabled("39f0e9aeb156a61c", "compute", false));
+    }
 
     #[test]
     fn replacement_folder_search_includes_the_source_build_output() {

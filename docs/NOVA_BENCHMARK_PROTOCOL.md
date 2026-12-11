@@ -145,3 +145,11 @@ In settled reports, timestamped graphics-queue work is around 28.2–29.2 ms/fra
 
 The Present call is still ~22–23 ms, but XeLL wait remains zero and XeSS is preferred for smoothness: do not switch frame generation. The shader hash is also the first 16 digits of the original container's BLAKE3, so dump just that shader using `shader_save_hashes=456f02b52910aabc` and inspect the `.cdxil` plus translated `.dxil` before altering HLSL or adding a replacement.
 
+## Opt-in DoF composite replacement A/B
+
+The hottest profiled pixel shader `456f02b52910aabc` is `PS_CompositeIndirectDrawBlend` (DoF bicubic B-spline composite), paired with vertex `e732a8b4bea4c0dd`. Its settled GPU timestamp was ~4.63–4.85 ms/frame.
+
+An experimental HLSL port from `skuza-oss/vodka` commit `8c65543e1b02bdb7c3c84e28a6f285f5685c7121` adds early alpha-zero discards, a near-field CoC fast path, vectorized CBV loads and simplified B-spline offsets. It is GPL-3.0-or-later. Upstream VODKA is documented as NVIDIA-only; therefore LARP-NOVA exposes it only with `dof_composite=experimental`, with the default `off`. Both portable and uncapped descriptor-layout DXIL are compiled by the normal build pipeline. The loader gates it to this exact pixel hash only.
+
+Test on the RX 7800 XT with XeSS 2x and RT still on, FSR Performance, uncapped heap and drawn pipeline hold. First establish visual correctness (focus transitions, near/far bokeh, transparent edges, moving camera). Then compare an unprofiled same-route run to the translated baseline. If artifacts occur, switch the option off. Do not attribute an FPS change to the shader without comparable repeated captures.
+
