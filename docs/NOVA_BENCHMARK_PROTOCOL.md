@@ -26,6 +26,20 @@ Keep the game scene, route, camera direction, weather/time, resolution, and all 
 5. Save the run log. Use larp.exe zip-logs to bundle logs for diagnosis when needed.
 6. Repeat the sequence for the other console profile or one changed setting, changing only one variable at a time.
 
+## Descriptor heap layout A/B
+
+The portable layout remains the reference configuration. The experimental wide layout is enabled with `LARP_VIEW_HEAP=uncapped` only in a build that contains both `shader-replace/` and its `shader-replace/uncapped/` variants.
+
+For the comparison:
+
+1. Keep the title scene, launch profile, resolution, graphics settings, upscaler, frame-generation provider, and all other options fixed.
+2. Run the portable layout first. Record the host heap size and title-slot limit from the log, plus any warning that title slots read the null descriptor.
+3. Run the wide layout with only `LARP_VIEW_HEAP` changed. Confirm the log reports a 2^21-slot heap and that replacement shaders report the uncapped layout. A missing wide shader must fall back to the translated shader; record any such fallback.
+4. Compare the same scene across at least three runs for each layout. Inspect lighting, ray-traced shadows, reflections, geometry, texture detail, and any visual corruption. Check the frame-time distribution, GPU busy share, VRAM/budget, and long-session memory behavior.
+5. Return to the portable layout if the wide heap probe fails, a wide replacement is missing unexpectedly, visual output regresses, or device instability appears.
+
+Do not interpret a reduction in "title slots past the host limit" as a performance gain by itself. It is a descriptor-coverage/correctness result; FPS and visual fidelity must be assessed independently.
+
 ## Cold-cache and warm-cache runs
 
 Treat cold-cache and warm-cache results as separate measurements. Do not delete shader/pipeline caches between every run: that measures compilation cost rather than steady-state performance. For a cold-cache comparison, document that the cache was cleared and allow the same first-run workload for each candidate.
