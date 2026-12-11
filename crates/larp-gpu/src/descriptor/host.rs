@@ -317,8 +317,17 @@ pub(crate) fn probe_view_limit() {
         // shadows read garbage and the picture came out black (AMD RDNA3). `LARP_VIEW_HEAP=uncapped`
         // keeps the larger heap where the card takes it.
         let uncapped = std::env::var("LARP_VIEW_HEAP").is_ok_and(|v| v.trim().eq_ignore_ascii_case("uncapped"));
-        let views = if uncapped && fits(UNCAPPED_VIEWS) {
-            UNCAPPED_VIEWS
+        let views = if uncapped {
+            if fits(UNCAPPED_VIEWS) {
+                UNCAPPED_VIEWS
+            } else {
+                tracing::warn!(
+                    requested = UNCAPPED_VIEWS,
+                    fallback = PORTABLE_VIEWS,
+                    "host view heaps: the uncapped descriptor heap could not be created; falling back to the portable layout"
+                );
+                PORTABLE_VIEWS
+            }
         } else {
             PORTABLE_VIEWS
         };
