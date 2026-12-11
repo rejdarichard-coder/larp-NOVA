@@ -13,6 +13,13 @@ names another. The mechanism, the folder's lookup and what it checks: `crates/la
   `main`).
 - Nothing derived from the title's files goes in this folder beyond what the HLSL itself states.
 
+## Experimental replacements
+
+- `456f02b52910aabc.pixel.hlsl`: opt-in DoF composite; enabled only by `dof_composite=experimental` (`LARP_DOF_COMPOSITE=1`).
+- `2dc364df5d3278b8.compute.hlsl`: opt-in screen-space radiance-probe GI gather; enabled only by `radiance_gi=experimental` (`LARP_RADIANCE_GI=1`). Adapted from skuza-oss/vodka commit `8c65543e1b02bdb7c3c84e28a6f285f5685c7121`, GPL-3.0-or-later.
+
+Both are selected by exact hash and stage. Their gates are independent. A missing, invalid, or binding-incompatible replacement is refused by the loader and the translated shader remains in use. The normal Windows build compiles both portable and uncapped descriptor-layout variants; do not hand-copy only one of the two.
+
 ## The one rule: you replace the code, not the interface
 
 The translation of the program still runs, and the host builds its root signature, fills its user data and
