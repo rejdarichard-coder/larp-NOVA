@@ -145,6 +145,14 @@ In settled reports, timestamped graphics-queue work is around 28.2–29.2 ms/fra
 
 The Present call is still ~22–23 ms, but XeLL wait remains zero and XeSS is preferred for smoothness: do not switch frame generation. The shader hash is also the first 16 digits of the original container's BLAKE3, so dump just that shader using `shader_save_hashes=456f02b52910aabc` and inspect the `.cdxil` plus translated `.dxil` before altering HLSL or adding a replacement.
 
+## AMD screen-probe descriptor widening A/B
+
+The next target is compute program `39f0e9aeb156a61c` (`CS_ScreenProbes_ActivateRays`), profiled at about 1.68–1.70 ms/frame on the earlier RX 7800 XT capture. It is part of screen-space GI probe ray activation and must not be removed or skipped.
+
+The AMD-only translator change widens per-lane branches around descriptor joins for this exact hash by default, avoiding the per-lane descriptor waterfall path. The upstream RX 7700 XT report measured 1.2 ms to 0.74 ms/frame (two runs each); it is a lead, not a promised result on the RX 7800 XT. Other hashes remain on the current AMD-safe path because widening has caused compiler crashes or excessive VGPR use elsewhere.
+
+Use `amd_widen=default` for the one-shader experiment; `amd_widen=off` rolls it back. Keep the DoF test, heap layout, XeSS, FSR, RT and pipeline options unchanged for the first A/B. Verify indirect lighting in dark interiors, transitions between lit/unlit regions, probe updates while moving, and image stability. Compare repeated same-route unprofiled captures; do not attribute a frame-rate change to this one shader unless the target's GPU timestamp also falls.
+
 ## Opt-in DoF composite replacement A/B
 
 The hottest profiled pixel shader `456f02b52910aabc` is `PS_CompositeIndirectDrawBlend` (DoF bicubic B-spline composite), paired with vertex `e732a8b4bea4c0dd`. Its settled GPU timestamp was ~4.63–4.85 ms/frame.
