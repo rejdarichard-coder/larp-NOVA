@@ -151,7 +151,7 @@ The next target is compute program `39f0e9aeb156a61c` (`CS_ScreenProbes_Activate
 
 The AMD-only translator change widens per-lane branches around descriptor joins for this exact hash by default, avoiding the per-lane descriptor waterfall path. The upstream RX 7700 XT report measured 1.2 ms to 0.74 ms/frame (two runs each); it is a lead, not a promised result on the RX 7800 XT. Other hashes remain on the current AMD-safe path because widening has caused compiler crashes or excessive VGPR use elsewhere.
 
-Use `amd_widen=default` for the one-shader experiment; `amd_widen=off` rolls it back. Keep the DoF test, heap layout, XeSS, FSR, RT and pipeline options unchanged for the first A/B. Verify indirect lighting in dark interiors, transitions between lit/unlit regions, probe updates while moving, and image stability. Compare repeated same-route unprofiled captures; do not attribute a frame-rate change to this one shader unless the target's GPU timestamp also falls.
+Use `amd_widen=default` for the one-shader experiment; `amd_widen=off` rolls it back. The checked-in translation manifest does not yet verify this translator revision, so the first launch after the update may rebuild the shader translation cache. Subsequent changes to the allowlist are keyed per program. Keep the DoF test, heap layout, XeSS, FSR, RT and pipeline options unchanged for the first A/B. Verify indirect lighting in dark interiors, transitions between lit/unlit regions, probe updates while moving, and image stability. Compare repeated same-route unprofiled captures; do not attribute a frame-rate change to this one shader unless the target's GPU timestamp also falls.
 
 ## Opt-in DoF composite replacement A/B
 
