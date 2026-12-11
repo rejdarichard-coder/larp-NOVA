@@ -1601,7 +1601,7 @@ fn presents_ahead_line() {
         return;
     }
     let n = p.presents as f64;
-    tracing::debug!(
+    tracing::info!(
         "presents sent ahead: {} since the last line; earlier presents the card had not finished at each: {:.2} on \
          average, {} at most; the swap chain's Present call {:.2} ms on average, {:.1} ms the longest; from that call \
          to the present's flight landing {:.1} ms on average, {:.1} ms the longest ({} landed)",
@@ -1623,7 +1623,7 @@ fn card_clock_line(frames: f64, ms: f64) -> f64 {
     let [idle, behind, stood, both, graphics, compute] =
         CARD_CLOCK_US.each_ref().map(|c| c.swap(0, Ordering::Relaxed) as f64 / 1000.0 / frames);
     let busy = if ms > 0.0 { (100.0 * (1.0 - idle / ms)).clamp(0.0, 100.0) } else { 0.0 };
-    tracing::debug!(
+    tracing::info!(
         "the card's clock per frame: nothing of ours queued {idle:.1} ms (the card about {:.0}% busy by this count), \
          {behind:.1} ms of that while the submitting thread was working (the card idle behind us), the rest while the title \
          had not submitted; the submitting thread stood waiting for the card {stood:.1} ms; both host queues had \
