@@ -145,6 +145,14 @@ In settled reports, timestamped graphics-queue work is around 28.2–29.2 ms/fra
 
 The Present call is still ~22–23 ms, but XeLL wait remains zero and XeSS is preferred for smoothness: do not switch frame generation. The shader hash is also the first 16 digits of the original container's BLAKE3, so dump just that shader using `shader_save_hashes=456f02b52910aabc` and inspect the `.cdxil` plus translated `.dxil` before altering HLSL or adding a replacement.
 
+## Batch test: screen-probe activation + radiance-probe GI + fidelity profile
+
+The build now has two independent screen-space GI optimizations: AMD descriptor-join widening for `39f0e9aeb156a61c` (enabled by `amd_widen=default`) and a full replacement for `2dc364df5d3278b8` (enabled by `radiance_gi=experimental`). The latter consolidates repeated reservoir, L2 SH and specular-probe work. It is not a pass skip. The user's earlier RX 7800 XT capture measured it at about 0.60 ms/frame; VODKA's separate upstream capture reports 0.278 ms average / 0.482 ms maximum, not a result to project onto this card.
+
+The next test profile also raises FSR render scale from Performance (0.50 per side) to Balanced (0.58 per side) and applies 0.2 FSR sharpening. At 3840x2160, Balanced is approximately 2224x1248 after 16-pixel alignment versus 1920x1088 at Performance. This increases internal pixel work by roughly one third, trading some GPU headroom for better reconstruction detail. Keep RT on and XeSS 2x unchanged.
+
+Test the combined milestone once the shader cache/pipelines settle. Inspect dark interiors, indirect-light bounce, lit/unlit transitions, vegetation/cloth, glossy reflections, DoF focus and edge stability. The launch options retain independent rollback switches: `radiance_gi=off`, `dof_composite=off`, and `amd_widen=off`. Since the image scale is also changed, the run tests the fidelity-first batch as a whole; use a later same-route card-timing capture to attribute per-shader cost changes. Do not claim net FPS improvement from unrelated scenes or generated FPS.
+
 ## AMD screen-probe descriptor widening A/B
 
 The next target is compute program `39f0e9aeb156a61c` (`CS_ScreenProbes_ActivateRays`), profiled at about 1.68–1.70 ms/frame on the earlier RX 7800 XT capture. It is part of screen-space GI probe ray activation and must not be removed or skipped.
