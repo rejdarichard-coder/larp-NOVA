@@ -119,3 +119,21 @@ Set `xess_fg=off` and `fg_proxy=off`; keep the title's F10 `frame_generation=off
 
 Only after the plain-chain run, test `xess_fg=off`, `fg_proxy=on`, and explicitly select FSR frame generation in F10. This exercises AMD's proxy route; it is not the same as the plain-chain test. Never treat generated FPS as title render FPS.
 
+## Fidelity-first performance capture (RX 7800 XT)
+
+Keep the user's preferred feature set enabled during optimization: XeSS frame generation 2x and ray tracing stay on. Do not use disabling either as the default FPS experiment. Current preferred test scene uses Series S, uncapped descriptor heap, `pipeline_hold=drawn`, FSR 4.1.2 Performance, 3840x2160 output and a reported 1920x1088 render size. The prior Balanced run used about 2224x1248, which is the higher-quality target to recover.
+
+The title texture-detail setting was one level down. The F9 capture showed approximately 11.3 GB dedicated VRAM against a 12.6 GB reported budget, so do not restore full streamed texture detail blindly; check the budget and shared-memory growth first.
+
+### GPU shader timing
+
+The runtime has built-in nonblocking per-pipeline/program GPU timestamp collection via `LARP_CARD_TIMES=1` (`crates/larp-gpu/src/cardzones.rs`). It summarizes GPU milliseconds per frame for the heaviest work on the graphics and compute queues and draw time by final-stage shader. The launcher clears inherited `LARP_*` variables, so a launcher `gpu_card_times=on|off` option is required to expose it reliably.
+
+1. Keep XeSS 2x, RT on, FSR Performance, uncapped heap and drawn pipeline hold unchanged.
+2. Enable card timings for one 60–90 second repeatable route. Capture logs and F9. Expect timestamp instrumentation overhead; do not use this run as an FPS benchmark.
+3. Use the heaviest shader/program report to identify what to optimize. Map reported hash/stage to replacement source or translated pipeline.
+4. Disable card timings and test one measured optimization at a time.
+5. Once GPU cost has decreased, test FSR Balanced (or an evidence-based intermediate scale) and compare picture detail, title FPS, frame-time lows and VRAM budget. Restore full texture detail only with measured headroom.
+
+F9's GPU-busy figure is host-queue occupancy, not hardware engine utilization. Add AMD Adrenalin GPU utilization, clock, power and temperature telemetry to each unprofiled benchmark.
+

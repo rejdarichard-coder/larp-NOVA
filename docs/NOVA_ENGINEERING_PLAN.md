@@ -156,3 +156,25 @@ For a plain swap-chain comparison, change only the two frame-generation proxy op
 
 After the no-generation run, test AMD FSR generation separately with `xess_fg=off`, `fg_proxy=on`, and FSR generation explicitly selected in F10. This is a different comparison: AMD's proxy chain is the active alternative, not an equivalent XeSS off state. Do not enable both proxy paths in one run.
 
+## User-prioritized fidelity/performance target (2026-12-11)
+
+The target is **not** to maximize an FPS counter by disabling features the user prefers. Keep Intel XeSS frame generation 2x enabled and ray tracing enabled. The user reports ray tracing costs only around 1–3 rendered frames and prefers XeSS's smoother presentation to AMD frame generation. Do not make XeSS-off, ray-tracing-off or FSR-frame-generation substitutions the default optimization path.
+
+Current image-quality/performance compromise:
+- FSR 4.1.2 Performance at 3840x2160 output, with an observed title render size of 1920x1088 (approximately 0.5 scale).
+- The prior Balanced run rendered at about 2224x1248 (approximately 0.58 scale) but sustained fewer title frames in the sampled screenshots.
+- Game texture detail was set one level below the title's choice in the previous run.
+- The current F9 card-memory figures were about 11.3 GB used against a 12.6 GB reported budget, so raising streamed texture detail without memory telemetry could oversubscribe the budget.
+
+The intended quality target is to improve the GPU execution cost enough to reclaim a higher internal FSR render scale (Balanced or an evidence-based intermediate scale), while preserving XeSS 2x, ray tracing, and stable texture residency. Restore the title's normal streamed texture detail only when the measured VRAM budget has adequate headroom. Do not tune render scale, texture streaming, ray tracing and frame generation in the same experiment.
+
+### Shader-level GPU timing
+
+The runtime already has nonblocking GPU timestamp accounting by pipeline/program under `LARP_CARD_TIMES=1` (`crates/larp-gpu/src/cardzones.rs`). It reports the heaviest graphics/compute work and draw time by pixel/last-stage shader after a short capture. This is more actionable than F9's host-queue occupancy, which is not a hardware GPU-engine utilization counter. Add a launcher-owned `gpu_card_times=on|off` option because the launcher clears inherited `LARP_*` variables. Use it only for a 60–90 second diagnostic run; its timestamp queries add overhead, so never compare its FPS with an unprofiled run.
+
+Optimization order:
+1. Profile the current preferred configuration (XeSS 2x, RT on, FSR Performance, uncapped heap, drawn pipeline hold) and identify the heaviest GPU shader/program groups.
+2. Optimize the measured high-cost shader(s) or host pass(s), one change at a time, preserving visual correctness.
+3. Re-run the same scene with profiler off; measure title FPS, frame-time lows, Adrenalin engine telemetry and DXGI budget.
+4. Move FSR render scale upward toward Balanced and test higher texture detail only after the GPU optimizations hold.
+
