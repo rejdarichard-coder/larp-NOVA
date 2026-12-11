@@ -507,6 +507,13 @@ pub fn learned_takes(container: &[u8]) -> bool {
         })
 }
 
+/// Whether this container's program is selected by the AMD-only descriptor-widening
+/// allowlist. The shader cache keys this one bit per program so changing the list retranslates
+/// only shaders whose emitted control flow actually changes.
+pub fn amd_widen_takes(container: &[u8]) -> bool {
+    lower::host_is_amd() && Container::parse(container).is_ok_and(|c| lower::amd_widens(by_hash::hash(&c)))
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum NoLiveQuads {
     /// Not set, or not readable: the programs of [`DEFAULT_NO_LIVE_QUADS`] on an AMD host,
