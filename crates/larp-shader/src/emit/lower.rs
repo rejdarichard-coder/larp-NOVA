@@ -2124,6 +2124,85 @@ pub(super) fn host_is_amd() -> bool {
     HOST_IS_AMD.load(std::sync::atomic::Ordering::Relaxed)
 }
 
+/// Compute programs whose descriptor joins may be widened on AMD.
+///
+/// This is deliberately a short allowlist. A widened form can be substantially cheaper
+/// than per-lane descriptor waterfall loops, but other programs have triggered AMD driver
+/// compiler faults or larger register allocations. The initial target is the measured
+/// screen-probe ray activation program only.
+const AMD_WIDEN_DEFAULT: &[u64] = &[0x39f0_e9ae_b156_a61c];
+
+/// Whether the program currently being emitted is in the AMD widening allowlist.
+pub(super) fn amd_widen_here() -> bool {
+    amd_widens(super::by_hash::current_hash())
+}
+
+/// Whether `hash` is selected by `LARP_AMD_WIDEN`. `None` means every hash.
+pub(super) fn amd_widens(hash: u64) -> bool {
+    static LIST: std::sync::OnceLock<Option<Vec<u64>>> = std::sync::OnceLock::new();
+    let list = LIST.get_or_init(|| parse_amd_widen(&std::env::var("LARP_AMD_WIDEN").unwrap_or_default()));
+    match list {
+        None => true,
+        Some(programs) => hash != 0 && programs.contains(&hash),
+    }
+}
+
+/// Parses the AMD-only per-program widening selection. Unknown input keeps the safe default.
+fn parse_amd_widen(value: &str) -> Option<Vec<u64>> {
+    let value = value.trim().to_ascii_lowercase();
+    match value.as_str() {
+        "" | "default" => Some(AMD_WIDEN_DEFAULT.to_vec()),
+        "off" | "0" | "none" | "false" | "no" => Some(Vec::new()),
+        "all" | "on" | "1" | "true" | "yes" => None,
+        list => {
+            let mut programs = Vec::new();
+            let mut understood = false;
+            for token in list.split(',').map(str::trim) {
+                if token == "default" {
+                    programs.extend_from_slice(AMD_WIDEN_DEFAULT);
+                    understood = true;
+                    continue;
+                }
+                let digits = token.strip_prefix("0x").unwrap_or(token);
+                if digits.len() == 16
+                    && let Ok(hash) = u64::from_str_radix(digits, 16)
+                {
+                    programs.push(hash);
+                    understood = true;
+                }
+            }
+            Some(if understood { programs } else { AMD_WIDEN_DEFAULT.to_vec() })
+        }
+    }
+}
+
+#[cfg(test)]
+mod amd_widen_tests {
+    use super::{AMD_WIDEN_DEFAULT as DEFAULT, parse_amd_widen as parse};
+
+    const OTHER: u64 = 0xc1ee_e35d_bc50_a9ef;
+
+    #[test]
+    fn defaults_off_and_all_are_explicit() {
+        for value in ["", "default", " compute ", "39f0e9ae"] {
+            assert_eq!(parse(value), Some(DEFAULT.to_vec()), "{value:?}");
+        }
+        for value in ["off", "0", "NONE", "false", "no"] {
+            assert_eq!(parse(value), Some(Vec::new()), "{value:?}");
+        }
+        for value in ["all", "on", "1", "TRUE", "yes"] {
+            assert_eq!(parse(value), None, "{value:?}");
+        }
+    }
+
+    #[test]
+    fn explicit_hash_lists_can_include_the_default() {
+        assert_eq!(parse("c1eee35dbc50a9ef"), Some(vec![OTHER]));
+        assert_eq!(parse("0xC1EEE35DBC50A9EF"), Some(vec![OTHER]));
+        assert_eq!(parse("default,c1eee35dbc50a9ef"), Some([DEFAULT, &[OTHER]].concat()));
+    }
+}
+
 /// Whether BVH builder (`is_spilled`) atomic instructions emit a UAV device
 /// memory fence (`dx.op.barrier(2)`): on by default on AMD GPUs (port of
 /// VIctory-Belobug-AMD `72e748ea` / Darner `builder_fences`), off by default
@@ -9496,16 +9575,14 @@ impl<'a> Lower<'a> {
         if self.joined_alike(src) {
             return Ok(false);
         }
-        // Not on an AMD host: AMD's D3D12 shader compiler (amdxc64.dll) crashes on what the
-        // widening makes of such a program (an access violation while the pipeline is made,
-        // RX 9070 XT, compute program c1eee35dbc50a9ef; larp-amd #348), where the same program
-        // with the handle non-uniform compiles. The handle is each lane's own there, as on
-        // the other hosts' paths that do not widen.
+        // On AMD, widen only the allowlisted programs: other widened forms have crashed
+        // amdxc64 while their pipelines were made (RX 9070 XT, compute program
+        // c1eee35dbc50a9ef; larp-amd #348). Those keep their lane-local, non-uniform handles.
         let widenable = matches!(self.x.native.io, StageIo::Cs(_))
             && !(self.x.native.wave64 && host_uses_wave32())
             && !LANE_PAIRS.get()
             && !LOCAL_WAVES.get()
-            && !host_is_amd()
+            && (!host_is_amd() || amd_widen_here())
             && self.whole_blocks.is_some();
         if !widenable || SPLIT_JOINS.get() {
             return Ok(true);
