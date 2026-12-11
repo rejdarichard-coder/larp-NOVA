@@ -103,3 +103,23 @@ The complete Windows x64 release build, descriptor-layout test, replacement-fold
 ## Current status
 
 This remains a source-based engineering effort until the latest code passes Windows CI and is tested on the RX 7800 XT. Keep the portable descriptor layout as the default. The 2^21-slot layout is an opt-in experiment: verify that more title descriptors are represented and check lighting, ray-traced shadows, geometry, texture residency, memory use, device stability, and frame pacing before considering any default change.
+
+## First RX 7800 XT runtime findings (2026-12-11)
+
+The first user-run uncapped-layout session provides the first on-hardware validation for the descriptor work and identifies a separate RAM issue. These results are observational, not a controlled FPS comparison.
+
+- The host selected the RX 7800 XT (16,176 MB reported by D3D12) and allocated the requested 2,097,152-view heap.
+- The replacement folder reported 86 usable variants, all 86 with uncapped variants, and zero refused replacements. The former portable-layout warning about 1,245,184 title slots extending past the 606,782 title limit did not recur. This validates descriptor coverage for this run; it is not an FPS result.
+- The screenshot showed about 24 base FPS / 47 generated presentations, FSR 4 Balanced at 3840×2160 output, XeSS frame generation 2×, and ray tracing enabled. Later runtime log lines were around 22–23 title FPS. Generated presentation rate must not be reported as the game's rendered FPS.
+- The F9 GPU-busy field is derived from host-queue idle accounting in `host.rs`; it indicates the host queues had work through essentially the full frame, not per-engine hardware utilization. Use Adrenalin telemetry for GPU engine utilization, clocks, power, and temperature.
+- The F9 display showed system RAM around 29.6/32 GB. The runtime's memory report showed roughly 14.7–15.0 GB of private resident process memory late in the run. These are separate operating-system/process measurements, not values to add together. The VRAM screenshot was approximately 12.1 GB used against a 13.3 GB reported budget, with the layer's target still above current use; do not lower texture residency or alter the card budget without evidence of budget overshoot.
+- The startup log queued 94,229 previously cached pipelines under `pipeline_hold=all`; the previous-draw list contained 5,575 graphics pipelines. The source documents a prior run in which holding roughly 95,000 pipeline objects retained about 11.7 GB of host resident memory. This makes the all-pipeline hold the strongest actionable explanation for the present RAM pressure, rather than evidence of a general allocator leak.
+
+### Immediate RAM experiment
+
+Use `pipeline_hold=drawn`, preserving `pipeline_wait=full`, `view_heap=uncapped`, the current upscaler, ray tracing, and frame-generation settings. The source keeps the previously drawn graphics pipelines (at most 6,000) and previously dispatched compute pipelines in the first lane; the rest is built after the title is released by two lower-priority background workers by default. The user's recorded 5,575-entry drawn list is above the 200-entry minimum for this mode. A first-use hitch is possible when an unlisted pipeline is needed; `pipeline_wait=full` waits for it rather than skipping the draw. This is a profile-level RAM experiment, not a source-code optimization or a guaranteed 11.7 GB saving.
+
+### Runtime GPU tuning order
+
+After the RAM profile is measured, test one variable at a time in the same scene: (1) FSR Balanced versus Performance, (2) ray tracing on versus off, then (3) XeSS frame generation on versus off. Record title FPS separately from generated presentation FPS, frame-time lows, actual render resolution, DXGI budget/use, shared memory, and Adrenalin's hardware telemetry. No FPS gain is claimed until repeatable A/B runs support it.
+

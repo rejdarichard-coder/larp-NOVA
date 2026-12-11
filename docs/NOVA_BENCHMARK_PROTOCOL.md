@@ -70,3 +70,26 @@ Treat cold-cache and warm-cache results as separate measurements. Do not delete 
 | Visual artifact notes | | | |
 
 A comparison is valid only when the recorded scene, settings, cache state, and background workload are sufficiently matched.
+
+## Runtime bottleneck triage: RX 7800 XT
+
+The first uncapped Series S session had a 2,097,152-view host heap and all 86 available uncapped shader replacements accepted. The old portable title-slot overrun warning was absent. Keep that layout fixed while testing other variables.
+
+### Host RAM / pipeline working-set A/B
+
+The current run queued 94,229 cached pipelines with `pipeline_hold=all`, while the previous-draw list contained 5,575 graphics pipelines. The pipeline source documents that a roughly 95,000-pipeline all-hold run retained about 11.7 GB of host resident memory in pipeline objects. Test `pipeline_hold=drawn` with `pipeline_wait=full` unchanged. This keeps previously drawn graphics pipelines and previously dispatched compute pipelines in the first lane, then builds the rest beside gameplay on two lower-priority background workers by default. Record process private resident memory, total system RAM use, remaining pipeline count, first-use hitches, and any visual/stability issue. The expected benefit is a smaller resident pipeline working set; the exact saving must be measured.
+
+### GPU-cost A/B order
+
+After the memory test is stable, keep the scene and all other settings constant and compare:
+
+1. FSR Balanced versus FSR Performance. Capture the actual render resolution reported by the overlay and compare **title FPS**, not generated FPS.
+2. Ray tracing on versus off. Keep the selected FSR mode fixed.
+3. XeSS frame generation 2× versus off. This distinguishes the cost of generated-frame processing from the title's own render rate.
+
+Do not change multiple settings in the same run. Keep a visual-quality note for each result.
+
+### Telemetry interpretation
+
+The F9 `GPU busy` value comes from host-queue idle accounting (`card_clock_line` in `crates/larp-gpu/src/host.rs`). It is useful for seeing whether submitted work leaves the host queues idle, but it is not a per-engine GPU utilization counter. Pair it with AMD Adrenalin telemetry for actual GPU utilization, clocks, power, and temperature. The log's per-frame `GPU` submission-wait value is a fence-wait measurement, not a direct whole-frame GPU timestamp. Do not label either metric as precise GPU execution time.
+
