@@ -9,6 +9,10 @@ on:
       - dev/nova-gta6-baseline
   workflow_dispatch:
 
+concurrency:
+  group: windows-build-${{ github.ref }}
+  cancel-in-progress: true
+
 permissions:
   contents: read
 
