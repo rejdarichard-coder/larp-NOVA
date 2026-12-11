@@ -42,6 +42,10 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo test --release -p larp-gpu --lib experimental_shader_replacements_are_opt_in_and_hash_scoped
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --release -p larp-gpu --lib kept_cap_tests
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --release -p larp-gpu --lib texture_heap_block_size_defaults_and_clamps_to_supported_range
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Package Windows test payload
         shell: pwsh
