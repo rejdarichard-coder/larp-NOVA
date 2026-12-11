@@ -229,3 +229,18 @@ Validation plan on RX 7800 XT:
 2. Capture an unprofiled run in the same route and compare title FPS, frametimes and DoF quality against the translated baseline. The profiler's ~4.6–4.85 ms shader cost is the target; do not claim a gain until hardware A/B proves it.
 3. If any image artifact or crash appears, set `dof_composite=off` and relaunch. The shader is opt-in specifically because AMD behavior is not yet validated.
 
+
+## Combined RX 7800 XT fidelity, GI and streaming batch (2026-12-11)
+
+The next Windows milestone packages several independent changes together so the user can do one meaningful test session:
+
+1. **Measured GPU work:** keep AMD descriptor-join widening scoped to compute shader `39f0e9aeb156a61c`; enable the opt-in radiance-probe GI replacement `2dc364df5d3278b8`; retain the cleanly tested DoF composite `456f02b52910aabc`. None of these passes is skipped.
+2. **Image reconstruction:** move the FSR F10 mode from Performance to Balanced and set sharpening to 0.2 at the same 3840x2160 output. The prior Performance capture rendered at 1920x1088; Balanced is expected to render about 2224x1248 (roughly one-third more pixels), trading some GPU headroom for finer detail. Keep game TAA, XeSS 2x and ray tracing enabled.
+3. **Streaming and VRAM:** create streamed mip host textures on a worker before the upload submission needs them (`LARP_TEX_AHEAD`, on by default); cap the retained mip cache at 256 MiB (`LARP_KEPT_MIPS_MB`, `off` disables the cap); and use 16 MiB pooled texture heaps instead of 64 MiB blocks (`LARP_TEX_BLOCK_MB`, supported range 4–256). The mip cache holds reusable copies; the cap does not change the source texture's mip quality, but revisiting areas can trigger more re-streaming. Ahead creation is paired with the cap to move resource creation away from the submitting thread.
+
+The retained-mip cap and texture-heap block sizes are informed by an upstream RX 7700 XT trace, not an RX 7800 XT result. The upstream 256 MiB cap lowered average card use by about 0.75 GB in a 50-minute run, with a 0.9 ms longer median frame but fewer long frames. Upstream texture-ahead reduced the count of long frames in a short driving capture; the benefit on the user's title build and hardware must be measured. The 16 MiB heap block addresses free space stranded inside 64 MiB texture pools, not texture detail itself.
+
+Keep the user's current uncapped view heap, drawn pipeline hold, full pipeline wait, 4K output, XeSS 2x and RT enabled. The options remain independently reversible: `amd_widen=off`, `radiance_gi=off`, `dof_composite=off`, `tex_ahead=off`, `kept_mips_mb=off`, and `tex_block_mb=64` (returns to the previous allocator block size). Do not change FSR mode, RT, XeSS or heap during the first run other than the stated Performance-to-Balanced fidelity step.
+
+Native F16 was reviewed but is not included in this milestone: the upstream implementation depends on a host capability probe plus exact-half/rounding safeguards that are not present in this NOVA translator revision. Upstream bit-exact validation was on an RX 7700 XT, not this RX 7800 XT. Port it as a separate translator change after the combined batch is measured, rather than silently introducing an unverified change to every translated shader.
+
