@@ -194,6 +194,14 @@ The first `gpu_card_times=on` capture successfully identified a stable graphics 
 
 The profiler hash is the first 16 hexadecimal digits of the BLAKE3 of the title's original shader container, the same hash used by `LARP_SHADER_SAVE`. `crates/larp-gpu/src/pipeline.rs` now allows `LARP_SHADER_SAVE_HASHES` to filter the existing `LARP_SHADER_SAVE` directory to selected hashes. For this session, capture only pixel shader `456f02b52910aabc` (and its translated DXIL) to avoid dumping every title shader. Then inspect the original container, translated bindings and instruction profile before writing any replacement.
 
+## Screen-space radiance-probe GI sampling experiment (2026-12-11)
+
+The earlier RX 7800 XT GPU timestamp capture measured compute shader `2dc364df5d3278b8` (screen-space radiance-probe GI sampling) at about 0.60 ms/frame. This pass contributes diffuse irradiance, bent-normal/occlusion filtering, sky fallback and octahedral specular-probe sampling; it is not safe to skip or remove.
+
+NOVA now carries an opt-in HLSL implementation adapted from `skuza-oss/vodka` commit `8c65543e1b02bdb7c3c84e28a6f285f5685c7121` (GPL-3.0-or-later). It collapses duplicated probe-grid reservoir loops, L2 spherical-harmonic evaluation and specular-atlas sampling into shared loops, hoists invariant terms and consolidates descriptor/buffer loads. Upstream VODKA reports 0.278 ms average / 0.482 ms maximum over its own 18/24 capture windows; that is not an RX 7800 XT result or a promised reduction against NOVA's capture.
+
+The replacement is gated to exact compute hash `2dc364df5d3278b8` by `LARP_RADIANCE_GI=1`, exposed as `radiance_gi=experimental`. It is off by default and independent of the existing DoF and AMD screen-probe widening gates. The normal DXC build emits both portable and uncapped descriptor variants; the loader checks the replacement's resource bindings and falls back to the translated shader if the interface does not match. Provenance and GPL terms are noted in the shader header.
+
 ## AMD screen-probe descriptor widening experiment (2026-12-11)
 
 The next profiled target is compute shader `39f0e9aeb156a61c` (`CS_ScreenProbes_ActivateRays`), a screen-space GI/probe-ray activation pass. The user's earlier RX 7800 XT profile attributed about 1.68–1.70 ms/frame to this program. Do not omit the dispatch: downstream probe work depends on the selected rays.
