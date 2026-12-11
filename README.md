@@ -69,7 +69,7 @@ Windows 10/11 x64, Rust (`rust-toolchain.toml` picks the version), Visual Studio
 cargo build --release -p larp
 ```
 
-Copy `target\release\larp.exe` into the `bin\` folder of a release package. Every `LARP_*` switch is listed in [docs/environment-variables.md](docs/environment-variables.md).
+Copy `target\release\larp.exe` into the `bin\` folder of a release package, and copy the complete `target\shader-replace\` directory (including its `uncapped\` subfolder) to the package root as `shader-replace\`. The runtime searches the package root, the executable folder, and the Cargo build output location for that directory. Every `LARP_*` switch is listed in [docs/environment-variables.md](docs/environment-variables.md).
 
 ---
 
