@@ -110,28 +110,53 @@ fn dxc() -> PathBuf {
     "dxc".into()
 }
 
-/// One file compiled; written beside the output and renamed, so a reader
-/// never sees half a file, and on failure the old output stays.
-fn compile(dxc: &Path, from: &Path, to: &Path, profile: &str) -> Result<(), String> {
+/// Compiles one replacement for a particular descriptor heap layout.
+/// The source is staged beside the output so every variant gets the same
+/// parameterized layout constants while normal includes resolve from sources.
+fn compile(
+    dxc: &Path,
+    from: &Path,
+    source_dir: &Path,
+    to: &Path,
+    profile: &str,
+    heap_size: u32,
+) -> Result<(), String> {
     let part = to.with_extension("dxil.part");
+    let generated = to.with_extension("generated.hlsl");
+    let source = std::fs::read_to_string(from).map_err(|e| format!("{}: {e}", from.display()))?;
+    let source = source
+        .replace("999999u", "LARP_NULL_SLOT")
+        .replace("606782u", "LARP_TITLE_LIMIT")
+        .replace("606783u", "LARP_HEAP_VIEW_SLOT");
+    let source = format!("#include \\"view_heap_layout.hlsli\\"\\n{source}");
+    std::fs::write(&generated, source).map_err(|e| format!("{}: {e}", generated.display()))?;
+    let heap_define = format!("LARP_VIEW_HEAP_SIZE={heap_size}u");
     let run = Command::new(dxc)
-        .args(["-nologo", "-T", profile, "-E", "main", "-HV", "2021", "-O3", "-Qstrip_reflect"])
-        .arg(from)
+        .args(["-nologo", "-T", profile, "-E", "main", "-HV", "2021", "-O3", "-Qstrip_reflect", "-D"])
+        .arg(&heap_define)
+        .arg("-I")
+        .arg(source_dir)
+        .arg(&generated)
         .arg("-Fo")
         .arg(&part)
-        .output()
-        .map_err(|e| format!("dxc ({}) did not start: {e}; name the compiler in DXC", dxc.display()))?;
+        .output();
+    let _ = std::fs::remove_file(&generated);
+    let run = run.map_err(|e| format!("dxc ({}) did not start: {e}; name the compiler in DXC", dxc.display()))?;
     if !run.status.success() {
-        return Err(format!("{}:\n{}", from.display(), String::from_utf8_lossy(&run.stderr)));
+        return Err(format!("{} (heap {heap_size}):\\n{}", from.display(), String::from_utf8_lossy(&run.stderr)));
     }
     std::fs::rename(&part, to).map_err(|e| format!("{}: {e}", to.display()))
 }
 
 fn replacements() {
+    const PORTABLE_HEAP: u32 = 1_000_000;
+    const UNCAPPED_HEAP: u32 = 1 << 21;
     let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join("..");
     let shaders = repo.join("shaders");
     let sources = shaders.join("replace");
     let out = repo.join("target").join("shader-replace");
+    let uncapped = out.join("uncapped");
+    let build_script = Path::new(env!("CARGO_MANIFEST_DIR")).join("build.rs");
     println!("cargo:rerun-if-changed={}", shaders.display());
     println!("cargo:rerun-if-changed={}", out.display());
     println!("cargo:rerun-if-env-changed=DXC");
@@ -140,9 +165,12 @@ fn replacements() {
     };
     let mut files: Vec<PathBuf> = entries.flatten().map(|e| e.path()).collect();
     files.sort();
-    std::fs::create_dir_all(&out).unwrap_or_else(|e| panic!("{}: {e}", out.display()));
+    for dir in [&out, &uncapped] {
+        std::fs::create_dir_all(dir).unwrap_or_else(|e| panic!("{}: {e}", dir.display()));
+    }
     let mut include = None;
     newest_include(&shaders, &mut include);
+    let script_time = modified(&build_script);
     let mut compiler: Option<PathBuf> = None;
     let mut failed: Vec<String> = Vec::new();
     for path in &files {
@@ -158,23 +186,30 @@ fn replacements() {
             failed.push(format!("{}: not named <16 hex digits>.<compute|pixel|vertex|mesh>.{kind}", path.display()));
             continue;
         };
-        let from = modified(path);
+        let source_time = modified(path);
         if kind != "hlsl" {
-            let to = out.join(format!("{name}.{kind}"));
-            if modified(&to) < from
-                && let Err(e) = std::fs::copy(path, &to)
-            {
-                failed.push(format!("{}: {e}", to.display()));
+            for dir in [&out, &uncapped] {
+                let to = dir.join(format!("{name}.{kind}"));
+                let newest = [source_time, script_time].into_iter().flatten().max();
+                let current = modified(&to).zip(newest).is_some_and(|(made, required)| made >= required);
+                if !current
+                    && let Err(e) = std::fs::copy(path, &to)
+                {
+                    failed.push(format!("{}: {e}", to.display()));
+                }
             }
             continue;
         }
-        let to = out.join(format!("{name}.dxil"));
-        if modified(&to).is_some_and(|made| Some(made) >= from && Some(made) >= include) {
-            continue;
-        }
-        if let Err(e) = compile(compiler.get_or_insert_with(dxc), path, &to, profile) {
-            failed.push(e);
+        let newest = [source_time, include, script_time].into_iter().flatten().max();
+        for (dir, heap_size) in [(&out, PORTABLE_HEAP), (&uncapped, UNCAPPED_HEAP)] {
+            let to = dir.join(format!("{name}.dxil"));
+            let current = modified(&to).zip(newest).is_some_and(|(made, required)| made >= required);
+            if !current {
+                if let Err(e) = compile(compiler.get_or_insert_with(dxc), path, &sources, &to, profile, heap_size) {
+                    failed.push(e);
+                }
+            }
         }
     }
-    assert!(failed.is_empty(), "replacement shaders:\n{}", failed.join("\n"));
+    assert!(failed.is_empty(), "replacement shaders:\\n{}", failed.join("\\n"));
 }
