@@ -4564,3 +4564,13 @@ mod tests {
         assert!(old.is_empty());
     }
 }
+
+
+#[cfg(test)]
+#[test]
+fn descriptor_heap_layout_matches_portable_and_uncapped_shader_variants() {
+    assert_eq!(title_end(PORTABLE_VIEWS), 606_782);
+    assert_eq!(title_end(PORTABLE_VIEWS) + 1, 606_783);
+    assert_eq!(title_end(UNCAPPED_VIEWS), 1_703_934);
+    assert_eq!(title_end(UNCAPPED_VIEWS) + 1, 1_703_935);
+}
