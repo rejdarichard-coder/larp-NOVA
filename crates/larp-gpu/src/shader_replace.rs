@@ -206,9 +206,20 @@ fn files() -> &'static HashMap<(String, &'static str), File> {
     FOLDER.get().and_then(|f| f.as_ref().ok()).expect("shader_replace::open succeeded at the start")
 }
 
-/// The replacements' folder: `LARP_SHADER_REPLACE` when set, else the
-/// first that exists of `<executable's folder>\shader-replace` and
-/// `<executable's folder>\..\..\shader-replace`.
+/// Candidate replacement folders, nearest first. The middle entry is
+/// important for source builds: from \`target/release/larp.exe\`, the build
+/// script writes replacements to \`target/shader-replace\`.
+fn folders(at: &Path) -> Vec<PathBuf> {
+    [Some(at), at.parent(), at.parent().and_then(Path::parent)]
+        .into_iter()
+        .flatten()
+        .map(|d| d.join("shader-replace"))
+        .collect()
+}
+
+/// The replacements' folder: \`LARP_SHADER_REPLACE\` when set, else the
+/// first that exists beside the executable, one directory above it, or two
+/// directories above it (release package and source-build layouts).
 fn folder() -> Result<PathBuf, String> {
     if let Some(dir) = std::env::var_os("LARP_SHADER_REPLACE") {
         return Ok(PathBuf::from(dir));
@@ -216,8 +227,7 @@ fn folder() -> Result<PathBuf, String> {
     let exe = std::env::current_exe()
         .map_err(|e| format!("no replacement shaders: the executable's folder is not known ({e})"))?;
     let at = exe.parent().unwrap_or(Path::new("."));
-    let looked: Vec<PathBuf> =
-        [Some(at), at.parent().and_then(Path::parent)].into_iter().flatten().map(|d| d.join("shader-replace")).collect();
+    let looked = folders(at);
     looked.iter().find(|d| d.is_dir()).cloned().ok_or_else(|| {
         let looked: Vec<String> = looked.iter().map(|d| d.display().to_string()).collect();
         format!(
@@ -882,4 +892,36 @@ pub(crate) fn report() {
          from the layout), files refused (when the folder was read or at the program's first use), files for \
          programs that do not translate"
     );
+}
+
+#[cfg(test)]
+mod folder_tests {
+    use super::folders;
+    use std::path::Path;
+
+    #[test]
+    fn replacement_folder_search_includes_the_source_build_output() {
+        let got = folders(Path::new("repo/target/release"));
+        assert_eq!(
+            got,
+            [
+                Path::new("repo/target/release/shader-replace"),
+                Path::new("repo/target/shader-replace"),
+                Path::new("repo/shader-replace"),
+            ]
+        );
+    }
+
+    #[test]
+    fn replacement_folder_search_includes_a_release_package_root() {
+        let got = folders(Path::new("package/bin"));
+        assert_eq!(
+            got,
+            [
+                Path::new("package/bin/shader-replace"),
+                Path::new("package/shader-replace"),
+                Path::new("shader-replace"),
+            ]
+        );
+    }
 }
