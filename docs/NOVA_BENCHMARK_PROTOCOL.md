@@ -169,3 +169,25 @@ An experimental HLSL port from `skuza-oss/vodka` commit `8c65543e1b02bdb7c3c84e2
 
 Test on the RX 7800 XT with XeSS 2x and RT still on, FSR Performance, uncapped heap and drawn pipeline hold. First establish visual correctness (focus transitions, near/far bokeh, transparent edges, moving camera). Then compare an unprofiled same-route run to the translated baseline. If artifacts occur, switch the option off. Do not attribute an FPS change to the shader without comparable repeated captures.
 
+
+## Combined milestone batch: RX 7800 XT
+
+The batch intentionally combines independent, hash-scoped GPU optimizations and host memory/streaming changes so the user can run one longer acceptance session:
+
+- `amd_widen=default`: AMD descriptor-join widening only for screen-probe ray activation compute shader `39f0e9aeb156a61c`.
+- `radiance_gi=experimental`: replacement for screen-space radiance-probe gather `2dc364df5d3278b8`. The dispatch remains active; only its implementation changes.
+- `dof_composite=experimental`: retain the previously visually clean DoF composite replacement `456f02b52910aabc`.
+- `tex_ahead=on`: prepare streamed mip host resources on a worker as soon as the mip change opens, before the later upload submission needs them.
+- `kept_mips_mb=256`: cap reusable retained mip copies; use `off` to remove the cap.
+- `tex_block_mb=16`: 16 MiB texture heaps; use 64 to compare with the previous allocator block size.
+- F10 fidelity step: FSR Balanced, sharpening 0.2, output 3840x2160; retain XeSS 2x, RT on and game TAA.
+
+### One-session acceptance route
+
+1. Install the package once and let the translator/shader cache and pipeline warm-up finish. The AMD split-join source revision changes the translator key; a one-time translation rebuild is expected. Do not score the first compilation session.
+2. Use the same route/area as the old profiler capture for 5–10 minutes, including a dark interior, a sunlit street, vegetation/cloth and a driving/streaming segment. Avoid changing settings during that route.
+3. Inspect DoF focus transitions, bokeh, GI bounce and occlusion, reflections, edge stability, distant texture detail, texture pop-in and lighting transitions. Any shader interface mismatch must log a fallback to translated code rather than silently replacing a different program.
+4. Compare rendered/title FPS and frame-time percentiles (not generated FPS alone), GPU time for the two GI hashes if a diagnostic capture is made, dedicated VRAM against DXGI budget, shared memory, and long frames during streaming. Use profiler off for the steady-state performance run; enable `gpu_card_times=on` only for one 60–90 second diagnostic segment, then turn it off.
+5. Keep the batch only if the image remains clean, memory pressure/streaming improves, and repeatable same-route GPU/frame-time data does not show a material regression. The upstream RX 7700 XT results are only leads, not predicted RX 7800 XT gains.
+
+If the total performance cost of Balanced is too high, the first visual-quality dial to compare later is FSR Performance with sharpening 0.2, keeping the shader and memory changes fixed. Do not lower texture-detail settings or disable ray tracing as part of this batch.
