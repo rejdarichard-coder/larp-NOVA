@@ -207,8 +207,8 @@ fn files() -> &'static HashMap<(String, &'static str), File> {
 }
 
 /// Candidate replacement folders, nearest first. The middle entry is
-/// important for source builds: from \`target/release/larp.exe\`, the build
-/// script writes replacements to \`target/shader-replace\`.
+/// important for source builds: from `target/release/larp.exe`, the build
+/// script writes replacements to `target/shader-replace`.
 fn folders(at: &Path) -> Vec<PathBuf> {
     [Some(at), at.parent(), at.parent().and_then(Path::parent)]
         .into_iter()
@@ -217,7 +217,7 @@ fn folders(at: &Path) -> Vec<PathBuf> {
         .collect()
 }
 
-/// The replacements' folder: \`LARP_SHADER_REPLACE\` when set, else the
+/// The replacements' folder: `LARP_SHADER_REPLACE` when set, else the
 /// first that exists beside the executable, one directory above it, or two
 /// directories above it (release package and source-build layouts).
 fn folder() -> Result<PathBuf, String> {
@@ -904,10 +904,10 @@ mod folder_tests {
         let got = folders(Path::new("repo/target/release"));
         assert_eq!(
             got,
-            [
-                Path::new("repo/target/release/shader-replace"),
-                Path::new("repo/target/shader-replace"),
-                Path::new("repo/shader-replace"),
+            vec![
+                Path::new("repo/target/release/shader-replace").to_path_buf(),
+                Path::new("repo/target/shader-replace").to_path_buf(),
+                Path::new("repo/shader-replace").to_path_buf(),
             ]
         );
     }
@@ -917,10 +917,10 @@ mod folder_tests {
         let got = folders(Path::new("package/bin"));
         assert_eq!(
             got,
-            [
-                Path::new("package/bin/shader-replace"),
-                Path::new("package/shader-replace"),
-                Path::new("shader-replace"),
+            vec![
+                Path::new("package/bin/shader-replace").to_path_buf(),
+                Path::new("package/shader-replace").to_path_buf(),
+                Path::new("shader-replace").to_path_buf(),
             ]
         );
     }
