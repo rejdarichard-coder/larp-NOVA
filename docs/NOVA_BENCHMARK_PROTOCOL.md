@@ -93,3 +93,15 @@ Do not change multiple settings in the same run. Keep a visual-quality note for 
 
 The F9 `GPU busy` value comes from host-queue idle accounting (`card_clock_line` in `crates/larp-gpu/src/host.rs`). It is useful for seeing whether submitted work leaves the host queues idle, but it is not a per-engine GPU utilization counter. Pair it with AMD Adrenalin telemetry for actual GPU utilization, clocks, power, and temperature. The log's per-frame `GPU` submission-wait value is a fence-wait measurement, not a direct whole-frame GPU timestamp. Do not label either metric as precise GPU execution time.
 
+## RX 7800 XT run: FSR Performance / XeSS FG 2x / drawn hold
+
+The run used `pipeline_hold=drawn`, `pipeline_wait=full`, `view_heap=uncapped`, and `compile_threads=max`. It retained 5,472 prior graphics pipelines and 1,498 prior dispatched compute pipelines; the 6,970 first-lane entries were made in about 10.4 s and 42,116 additional entries completed in the background in 38 s. No steady-state draws were reported dropped for missing pipelines.
+
+The FSR menu change to Performance took effect at 21:32:00Z, with an FSR context render size of 1920x1088 for 3840x2160 output. Later steady-state logs show 27.5–29.5 title FPS (34–36 ms/frame); XeSS FG showed roughly 27–29 presents/s and 55–58 pictures/s. The F9 100% GPU value is host-queue occupancy, not hardware engine utilization. The Present path measured around 22–28 ms; XeLL's separate sleep wait was 0.0 ms/present.
+
+Process private resident memory plateaued around 10.1–10.3 GB for the later minutes, compared with about 14.7 GB in the earlier all-pipeline run. No device removal or panic was recorded. Diagnostics reported stale CPU reads where title memory overlaps taken GPU-owned buffers at the frame immediately following the FSR mode change; later present intervals returned to roughly 34–37 ms median. Keep the mode-change hitch separate from steady-state measurements.
+
+### Next A/B: isolate XeSS FG presentation overhead
+
+Keep the scene, FSR Performance mode, ray tracing, `pipeline_hold=drawn`, and uncapped view heap fixed. Change only `xess_fg=2` to `xess_fg=off` for one relaunch. Compare title FPS and Present-call timings; do not count generated FPS when FG is off. Use AMD Adrenalin telemetry for hardware GPU utilization, clocks, and power. Restore 2x after the test unless results show a repeatable gain that justifies the trade-off.
+
