@@ -450,10 +450,12 @@ fn cached(
     container: &[u8],
     translate: impl Fn(&[u8]) -> Result<HostShader, String> + Send + Sync,
 ) -> Result<HostShader, String> {
-    // And whether a device removal on this PC put the program on the learned list: keyed per
-    // program, so a program learned later costs its own translation, not every one's.
+    // Per-program translation choices share one byte: the learned crash list and AMD
+    // descriptor widening. A change retranslates only the shaders whose form it changes.
     let learned = larp_shader::emit::learned_takes(container);
-    let input = [&build[..], &[u8::from(wave32)], &[u8::from(diagnostics)], &rules[..], &[u8::from(learned)], container].concat();
+    let widen = larp_shader::emit::amd_widen_takes(container);
+    let per_program = u8::from(learned) | (u8::from(widen) << 1);
+    let input = [&build[..], &[u8::from(wave32)], &[u8::from(diagnostics)], &rules[..], &[per_program], container].concat();
     debug_assert_eq!(input.len(), KEYED + container.len());
     let converter = Translate {
         id,
