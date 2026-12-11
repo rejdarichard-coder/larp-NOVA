@@ -577,6 +577,14 @@ fn open_change(store: &mut Store, r: &mut Record, first: u32, new: (u32, u32)) {
         Some((hosted, hashes)) => (Some(hosted), true, hashes),
         None => (shape.as_deref().and_then(Hosted::for_handle), false, None),
     };
+    // A change is opened before its levels are read. Make the host texture on
+    // a worker while the title's storage path prepares the upload, so the later
+    // submission does not have to create thousands of textures serially.
+    if !found
+        && let Some(hosted) = &hosted
+    {
+        ahead::make(hosted);
+    }
     if shape.is_none() {
         premise(PLACE, || {
             format!(
@@ -603,6 +611,56 @@ fn open_change(store: &mut Store, r: &mut Record, first: u32, new: (u32, u32)) {
         found_hashes,
         hashes: Hashes::new(),
     });
+}
+
+/// Streamed mip changes create their host texture ahead on a worker.
+///
+/// A view change is opened before its level bytes are read. Creating the D3D12
+/// resource here lets the upload/drain path reuse it instead of creating it on
+/// the submitting thread. Hosted::texture is OnceLock-backed, so the worker,
+/// a drain, and a slot bind safely converge on one creation.
+mod ahead {
+    use super::Hosted;
+    use std::sync::{Arc, OnceLock, mpsc};
+
+    struct Job(Arc<Hosted>);
+    // SAFETY: D3D12 resources are free-threaded; Hosted owns its creation OnceLock.
+    unsafe impl Send for Job {}
+
+    fn on() -> bool {
+        static ON: OnceLock<bool> = OnceLock::new();
+        *ON.get_or_init(|| {
+            let on = std::env::var("LARP_TEX_AHEAD").map_or(true, |v| v.trim() != "0");
+            tracing::info!(on, "mip changes: host textures made ahead on a worker (LARP_TEX_AHEAD)");
+            on
+        })
+    }
+
+    pub(super) fn make(hosted: &Arc<Hosted>) {
+        if !on() {
+            return;
+        }
+        static SEND: OnceLock<Option<mpsc::Sender<Job>>> = OnceLock::new();
+        let send = SEND.get_or_init(|| {
+            let (send, jobs) = mpsc::channel::<Job>();
+            std::thread::Builder::new()
+                .name("larp: mip textures ahead".into())
+                .spawn(move || {
+                    for Job(hosted) in jobs {
+                        // Do not create a resource for a change that was already
+                        // discarded and has no other owner.
+                        if Arc::strong_count(&hosted) > 1 {
+                            hosted.texture(crate::texevents::Maker::Thread);
+                        }
+                    }
+                })
+                .ok()
+                .map(|_| send)
+        });
+        if let Some(send) = send {
+            let _ = send.send(Job(hosted.clone()));
+        }
+    }
 }
 
 /// The levels of `r`'s description.
@@ -1734,21 +1792,32 @@ impl Store {
     }
 }
 
-/// `LARP_KEPT_MIPS_MB=<n>`: the most the store keeps, in MiB; not set (or
-/// not a number), as much as the card's budget leaves ([`Store::trim`]).
+/// The default cap. With no cap, the retained texture-mip store grows toward
+/// the layer's memory target. A 256 MiB cap reduced average card memory by
+/// about 0.75 GB on an RX 7700 XT in a 50-minute upstream run; it can cause
+/// more re-streaming when revisiting areas, so it remains configurable.
+const KEPT_CAP_MB: u64 = 256;
+
+/// LARP_KEPT_MIPS_MB=<n>: the most the store keeps, in MiB; not set or
+/// invalid means KEPT_CAP_MB; off uses as much as the card's budget leaves.
 fn kept_cap() -> Option<u64> {
     static CAP: std::sync::OnceLock<Option<u64>> = std::sync::OnceLock::new();
     *CAP.get_or_init(|| {
         let cap = parse_kept_cap(std::env::var("LARP_KEPT_MIPS_MB").ok().as_deref());
-        if let Some(bytes) = cap {
-            tracing::info!(mb = bytes >> 20, "kept mip levels: no more than this kept (LARP_KEPT_MIPS_MB)");
+        match cap {
+            Some(bytes) => tracing::info!(mb = bytes >> 20, "kept mip levels: no more than this kept (LARP_KEPT_MIPS_MB)"),
+            None => tracing::info!("kept mip levels: as many as the card's budget leaves (LARP_KEPT_MIPS_MB=off)"),
         }
         cap
     })
 }
 
 fn parse_kept_cap(value: Option<&str>) -> Option<u64> {
-    let mb: u64 = value?.trim().parse().ok()?;
+    let value = value.map(str::trim).unwrap_or("");
+    if value.eq_ignore_ascii_case("off") {
+        return None;
+    }
+    let mb: u64 = value.parse().unwrap_or(KEPT_CAP_MB);
     Some(mb.min(1 << 20) << 20)
 }
 
@@ -1757,11 +1826,14 @@ mod kept_cap_tests {
     use super::parse_kept_cap;
 
     #[test]
-    fn the_cap_is_megabytes_and_unset_or_unreadable_is_no_cap() {
-        assert_eq!(parse_kept_cap(None), None);
-        assert_eq!(parse_kept_cap(Some("")), None);
-        assert_eq!(parse_kept_cap(Some("lots")), None);
-        assert_eq!(parse_kept_cap(Some("-1")), None);
+    fn the_cap_is_megabytes_with_an_opt_out() {
+        let default = Some(super::KEPT_CAP_MB << 20);
+        assert_eq!(parse_kept_cap(None), default);
+        assert_eq!(parse_kept_cap(Some("")), default);
+        assert_eq!(parse_kept_cap(Some("lots")), default);
+        assert_eq!(parse_kept_cap(Some("-1")), default);
+        assert_eq!(parse_kept_cap(Some("off")), None);
+        assert_eq!(parse_kept_cap(Some(" OFF ")), None);
         assert_eq!(parse_kept_cap(Some(" 512 ")), Some(512 << 20));
         assert_eq!(parse_kept_cap(Some("0")), Some(0));
         // Never overflows.
