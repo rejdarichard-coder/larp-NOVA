@@ -194,6 +194,16 @@ The first `gpu_card_times=on` capture successfully identified a stable graphics 
 
 The profiler hash is the first 16 hexadecimal digits of the BLAKE3 of the title's original shader container, the same hash used by `LARP_SHADER_SAVE`. `crates/larp-gpu/src/pipeline.rs` now allows `LARP_SHADER_SAVE_HASHES` to filter the existing `LARP_SHADER_SAVE` directory to selected hashes. For this session, capture only pixel shader `456f02b52910aabc` (and its translated DXIL) to avoid dumping every title shader. Then inspect the original container, translated bindings and instruction profile before writing any replacement.
 
+## AMD screen-probe descriptor widening experiment (2026-12-11)
+
+The next profiled target is compute shader `39f0e9aeb156a61c` (`CS_ScreenProbes_ActivateRays`), a screen-space GI/probe-ray activation pass. The user's earlier RX 7800 XT profile attributed about 1.68–1.70 ms/frame to this program. Do not omit the dispatch: downstream probe work depends on the selected rays.
+
+A narrow AMD translator experiment ports the descriptor-join widening approach documented in `missionaryj/lisan-al-gaib` at commit `7e02c9be7cfff353379d834f52ba4df236e06a0b`. On the upstream RX 7700 XT, the same hash was reported at 1.2 ms/frame in the baseline and 0.74 ms/frame widened (two runs each); those numbers are not an RX 7800 XT prediction. The allowlist is exactly this one compute hash by default. Other shaders retain the existing AMD-safe non-uniform descriptor path because widening has caused AMD compiler faults and increased register use in other programs.
+
+`LARP_AMD_WIDEN` accepts `default` (the one-hash allowlist), `off`, `all`, or explicit comma-separated 16-digit hashes. The translation cache stores this decision in a per-program key bit alongside the learned crash-list bit, so selecting this one shader does not invalidate every shader translation. The launcher option is `amd_widen=default`; `amd_widen=off` is the immediate rollback. It is not added to the global translator-switch list.
+
+Validation on the RX 7800 XT: keep the existing DoF replacement, uncapped descriptor heap, XeSS 2x, RT, FSR Performance and pipeline settings unchanged; verify screen-space GI in dark and lit areas, probe updates when moving, and image stability. Compare the same route with an unprofiled capture after one warm-up pass. Keep the change only if it loads without compiler/runtime issues and improves the measured target; do not infer a gain from the upstream RX 7700 XT results.
+
 ## DoF composite shader experiment (2026-12-11)
 
 The profiled pixel program `456f02b52910aabc` is `PS_CompositeIndirectDrawBlend`, the depth-of-field bicubic B-spline composite, paired with `e732a8b4bea4c0dd` (`VS_TileGridDefaultPass`). The user supplied original Xbox DXIL container and translated host DXIL; both are preserved outside the repository for reference.
