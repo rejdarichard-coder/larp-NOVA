@@ -45,9 +45,9 @@ jobs:
         shell: pwsh
         run: |
           $stage = Join-Path $env:RUNNER_TEMP 'larp-NOVA'
-          New-Item -ItemType Directory -Force (Join-Path $stage 'bin') | Out-Null
+          New-Item -ItemType Directory -Force (Join-Path $stage 'bin'), (Join-Path $stage 'shader-replace') | Out-Null
           Copy-Item 'target\release\larp.exe' (Join-Path $stage 'bin\larp.exe') -Force
-          Copy-Item 'target\shader-replace' (Join-Path $stage 'shader-replace') -Recurse -Force
+          Copy-Item 'target\shader-replace\*' (Join-Path $stage 'shader-replace') -Recurse -Force
           Copy-Item 'README.md', 'LICENSE' $stage -Force
           Compress-Archive -Path (Join-Path $stage '*') -DestinationPath (Join-Path $env:RUNNER_TEMP 'larp-NOVA-windows-x64.zip') -Force
 
