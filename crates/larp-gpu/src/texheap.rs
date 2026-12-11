@@ -64,16 +64,33 @@ unsafe extern "C" {
 /// The size of each pool heap. Smaller heaps reduce unused slack when the
 /// texture stream has many differently sized resources. Upstream's RX 7700 XT
 /// traces found 787–860 MiB free inside 64 MiB blocks; 16 MiB is the default.
+fn parse_block_mb(value: Option<&str>) -> u64 {
+    value
+        .and_then(|v| v.trim().parse::<u64>().ok())
+        .filter(|mb| (4..=256).contains(mb))
+        .unwrap_or(16)
+}
+
 pub(crate) fn block() -> u64 {
     static BLOCK: OnceLock<u64> = OnceLock::new();
-    *BLOCK.get_or_init(|| {
-        std::env::var("LARP_TEX_BLOCK_MB")
-            .ok()
-            .and_then(|v| v.trim().parse::<u64>().ok())
-            .filter(|mb| (4..=256).contains(mb))
-            .unwrap_or(16)
-            << 20
-    })
+    *BLOCK.get_or_init(|| parse_block_mb(std::env::var("LARP_TEX_BLOCK_MB").ok().as_deref()) << 20)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_block_mb;
+
+    #[test]
+    fn texture_heap_block_size_defaults_and_clamps_to_supported_range() {
+        assert_eq!(parse_block_mb(None), 16);
+        assert_eq!(parse_block_mb(Some("")), 16);
+        assert_eq!(parse_block_mb(Some("bad")), 16);
+        assert_eq!(parse_block_mb(Some("3")), 16);
+        assert_eq!(parse_block_mb(Some("257")), 16);
+        assert_eq!(parse_block_mb(Some("4")), 4);
+        assert_eq!(parse_block_mb(Some("16")), 16);
+        assert_eq!(parse_block_mb(Some("256")), 256);
+    }
 }
 
 /// The allocator and its pools (the shim's `Heaps`), kept for the run.
