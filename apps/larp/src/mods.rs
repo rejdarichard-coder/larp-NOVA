@@ -3,18 +3,11 @@
 //! - `LARP_MFG_UNLOCKER=1` or `LARP_MFG_UNLOCKER_DLL=<path>`: loads MFG Unlocker (`winmm.dll`)
 //!   before the D3D12 device or Streamline initializes, unlocking DLSS Frame Generation / MFG
 //!   on RTX 30-series GPUs.
-//! - Built-in `mods\` loader: loads every `.dll` / `.asi` in `<larp-root>\mods`, `<exe-dir>\mods`,
-//!   and `%LOCALAPPDATA%\larp\mods` (deduplicated by filename). Set `LARP_NO_MODS=1` to disable.
+//! - Built-in `mods\\` loader: loads every `.dll` / `.asi` in `<larp-root>\\mods`, `<exe-dir>\\mods`,
+//!   and `%LOCALAPPDATA%\\larp\\mods` (deduplicated by filename). Set `LARP_NO_MODS=1` to disable.
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
-
-static MFG_LOADED: AtomicBool = AtomicBool::new(false);
-
-pub fn mfg_loaded() -> bool {
-    MFG_LOADED.load(Ordering::Relaxed)
-}
 
 #[cfg(windows)]
 fn load_library(path: &Path) -> Result<(), u32> {
@@ -76,7 +69,6 @@ pub fn load_mfg() {
     };
     match load_library(&dll) {
         Ok(()) => {
-            MFG_LOADED.store(true, Ordering::Relaxed);
             tracing::info!(path = %dll.display(), "MFG Unlocker loaded (Backspace opens its menu)");
             eprintln!("MFG Unlocker loaded ({}). Backspace opens its menu.", dll.display());
         }
@@ -87,7 +79,7 @@ pub fn load_mfg() {
     }
 }
 
-/// Loads `.dll` and `.asi` mods from `<larp-root>\mods`, `<exe-dir>\mods`, and `%LOCALAPPDATA%\larp\mods`.
+/// Loads `.dll` and `.asi` mods from `<larp-root>\\mods`, `<exe-dir>\\mods`, and `%LOCALAPPDATA%\\larp\\mods`.
 pub fn load_mods() {
     if std::env::var("LARP_NO_MODS").is_ok_and(|v| v.trim() == "1") {
         return;
