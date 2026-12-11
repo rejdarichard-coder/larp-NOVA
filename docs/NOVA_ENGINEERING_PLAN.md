@@ -85,6 +85,21 @@ For each run, record:
 - dedicated VRAM use and DXGI budget; shared GPU memory
 - crashes, device-removed reason, visual artifacts, and stutter observations
 
+## Implementation progress
+
+The following source changes are now on the development branch; they are not yet runtime-validated on the target PC:
+
+- The breakable-glass AMD workaround is narrowed to RX 9000 device IDs. RX 7000 cards such as the RX 7800 XT retain the prepass by default.
+- FSR descriptor-chain construction order was corrected, and pre-existing Rust warning failures in the Windows release build were fixed rather than disabling `-D warnings`.
+- AMD pipeline worker overrides above the conservative default of 8 now produce a warning. Explicit overrides remain available.
+- Frame-pacing logs now include presents-ahead and per-frame queue/clock accounting at info level.
+- The descriptor heap now reports the exact number of title descriptors that fall past the portable host layout.
+- Portable 1,000,000-slot and experimental 2^21-slot replacement-shader variants are generated. The wide variant is selected only after its host heap probe succeeds; missing variants fall back to translated shaders.
+- Replacement-shader lookup now includes Cargo's `target/shader-replace` output and the release-package root.
+- A repeatable runtime benchmark protocol documents cold/warm runs, frame generation versus base FPS, and A/B acceptance criteria.
+
+The latest Windows CI build is still pending for the complete descriptor-layout and packaging changes. Earlier, unrelated milestones have passed Windows release builds. No on-hardware performance gain is claimed yet.
+
 ## Current status
 
-This is an initial source-based engineering audit and plan, not a claim that code optimizations have already been implemented or benchmarked. The first implementation should follow measured bottlenecks rather than speculative tuning.
+This remains a source-based engineering effort until the latest code passes Windows CI and is tested on the RX 7800 XT. Keep the portable descriptor layout as the default. The 2^21-slot layout is an opt-in experiment: verify that more title descriptors are represented and check lighting, ray-traced shadows, geometry, texture residency, memory use, device stability, and frame pacing before considering any default change.
