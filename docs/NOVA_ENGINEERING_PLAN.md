@@ -140,3 +140,19 @@ User-provided `play.log.err`, `play.log`, `system.log`, and F9 capture validate 
 
 Keep FSR Performance, ray tracing, the uncapped heap, and drawn pipeline hold unchanged. Temporarily set `xess_fg=off` for one relaunch. Compare title FPS, frame time, Present-call duration, and Adrenalin telemetry against the current 2× XeSS FG run. This determines whether the XeSS FG swap-chain/pacing path is materially contributing to the ~28–30 title-FPS result. Restore `xess_fg=2` after the test unless the data demonstrates a better option.
 
+## XeSS swap-chain timing finding (2026-12-11)
+
+A source/log correlation narrows the next FPS A/B:
+
+- The current system report has `xess_fg=2` and `fg_proxy=on`. `xess_fg` is separately controlled by the launcher, not by the game's `frame_generation` setting (which was reported off at startup in the game settings file).
+- `host.rs` calls `xefg::swap_chain` first. If Intel returns a proxy swap chain, the AMD `fsrfg::wrap` branch is skipped. Therefore `fg_proxy=on` is not the active swap-chain path in the current XeSS run.
+- With XeSS active, the logs show about 27–29 XeSS presents/s and 55–58 pictures/s at 2x. The host's measured Present bracket rises to about 27–28 ms in the same steady-state window, while XeLL's separately measured sleep wait is 0.0 ms/present. Before generation's tagged-input path became active, plain present calls were below 1 ms.
+- The host's logged `ms on the GPU` is the time the submission thread waited for its submitted work to finish; it is not a direct GPU timestamp. The F9 GPU 100% value is queue occupancy, not per-engine hardware utilization. Obtain AMD Adrenalin engine telemetry to identify actual GPU activity.
+
+### Required clean A/B
+
+For a plain swap-chain comparison, change only the two frame-generation proxy options in `options.ini`:
+`xess_fg=off` and `fg_proxy=off`. Keep `frame_generation=off` in the title's F10 settings; it was off at the start of the previous run. Do not change FSR Performance, ray tracing, resolution, heap mode, pipeline hold, or compiler threads. Compare the title FPS, Present-call time, 1% lows, and Adrenalin GPU utilization/clocks/power against the current run.
+
+After the no-generation run, test AMD FSR generation separately with `xess_fg=off`, `fg_proxy=on`, and FSR generation explicitly selected in F10. This is a different comparison: AMD's proxy chain is the active alternative, not an equivalent XeSS off state. Do not enable both proxy paths in one run.
+

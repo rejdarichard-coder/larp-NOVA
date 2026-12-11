@@ -105,3 +105,17 @@ Process private resident memory plateaued around 10.1–10.3 GB for the later mi
 
 Keep the scene, FSR Performance mode, ray tracing, `pipeline_hold=drawn`, and uncapped view heap fixed. Change only `xess_fg=2` to `xess_fg=off` for one relaunch. Compare title FPS and Present-call timings; do not count generated FPS when FG is off. Use AMD Adrenalin telemetry for hardware GPU utilization, clocks, and power. Restore 2x after the test unless results show a repeatable gain that justifies the trade-off.
 
+## Present-path A/B: Intel XeSS vs plain swap chain vs AMD FSR
+
+The current run has `xess_fg=2` and `fg_proxy=on`. In `host.rs`, `xefg::swap_chain` is attempted first; when it succeeds, `fsrfg::wrap` is skipped. Thus the active swap-chain proxy is Intel's, and the AMD proxy option does not take effect in this run.
+
+The logs show about 27–29 XeSS presents/s and 55–58 images/s at 2x. In the steady-state window, the host's bracket around `Present` plus XeSS pre/post hooks is about 27–28 ms, while XeLL's separately measured sleep wait is 0.0 ms/present. Prior to active generation, plain presents were sub-millisecond. This correlation makes the XeSS proxy path a strong suspect for the ~29 title-FPS cadence, but is not yet a proven cause. The reported host submission wait is not a GPU timestamp; F9 queue occupancy is not hardware engine utilization.
+
+### Run A: plain chain (next test)
+
+Set `xess_fg=off` and `fg_proxy=off`; keep the title's F10 `frame_generation=off`. Leave all other options and graphics settings unchanged. Compare at the same scene after the mode change has settled. Capture title FPS, frame-time lows, Present-call time, and AMD Adrenalin telemetry.
+
+### Run B: AMD FSR frame-generation proxy (separate follow-up)
+
+Only after the plain-chain run, test `xess_fg=off`, `fg_proxy=on`, and explicitly select FSR frame generation in F10. This exercises AMD's proxy route; it is not the same as the plain-chain test. Never treat generated FPS as title render FPS.
+
