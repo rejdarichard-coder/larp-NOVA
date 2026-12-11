@@ -50,7 +50,7 @@ Set these in `Larp\bin\launch.ps1` (or in your shell before running `larp.exe ru
 |---|---|---|---|
 | `LARP_NO_MODS` | `0`, `1` | `0` | Skips loading `.dll`/`.asi` files from `mods\` when `1`. |
 | `LARP_TRAINER` | `0`, `1` | `0` | Maps Z-ROX shared controller-hold page at `0x5A52_4F58_0000`. |
-| `LARP_AMD_GLASS_PREPASS` | `0`, `1` | `0` | Keeps breakable-glass shader `cad3ecfdcdcf2a7d` on AMD GPUs when `1` (skipped by default on AMD to prevent `amdxc64` crash). |
+| `LARP_AMD_GLASS_PREPASS` | `0`, `1` | `0` | Keeps breakable-glass shader `cad3ecfdcdcf2a7d` on every AMD GPU when `1`. By default it is skipped only on RX 9000 cards (PCI device IDs `0x75xx`), where `amdxc64` crashes have been reported; other AMD cards keep the prepass. |
 | `LARP_LEAVE_OUT` | `<hash1>,<hash2>` | unset | Comma-separated 16-hex-char shader hashes whose pipelines should be skipped. |
 | `LARP_AMD_LEAVE_OUT` | `default`, `off`, `on`, `default,<hash>,...` | `default` | AMD cards only. `default`: mesh program `06a8af4c912176a2` is skipped on an RX 9000 card (known by its PCI device id 0x75xx; the driver loses the device at its dispatch), drawn on other cards. `off` draws it. `on` skips it on any AMD card (RX 7000 testers). Hashes add programs, e.g. `default,4cc64e0e379e2541` (the mesh program of a second crash record). The start log says which pipelines are left out and why. |
 | `LARP_PRELOAD_THREADS` | `low`, `medium`, `high`, `max`, `<1..32>` | 75% of the logical processors (2 to 24), at most 8 on AMD | Worker thread count for background shader/pipeline compilation. The AMD cap of 8 is there because `amdxc64` crashed under parallel load; a value here (also `compile_threads` in `options.ini`, `max` by default in the larp-amd package) wins over it. |
