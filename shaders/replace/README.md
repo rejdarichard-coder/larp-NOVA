@@ -272,6 +272,19 @@ reflection stripped). A container compiled without
 validation (`-Vd`, digest zero) is accepted: the layer sets the digest native D3D12 checks and says so in the
 log line.
 
+## Descriptor heap layouts
+
+The build emits two complete replacement sets:
+
+- `target/shader-replace/`: the portable 1,000,000-slot view heap.
+- `target/shader-replace/uncapped/`: the 2^21-slot view heap.
+
+`apps/larp/build.rs` prepends the shared `view_heap_layout.hlsli` and compiles each source for both layout sizes. The shared header derives the title limit, heap-view slot and null slot from `LARP_VIEW_HEAP_SIZE`. The compiler also rewrites the corresponding legacy numeric literals in translated replacement sources; the shader's unrelated 2^21-entry stride/shift table bounds remain unchanged.
+
+The runtime continues to use the portable layout by default. Setting `LARP_VIEW_HEAP=uncapped` asks D3D12 to create the 2^21-slot heap. If the probe succeeds, replacement shaders use only the matching `uncapped/` DXIL files. If a matching wide variant is missing or rejected, that replacement is not used and the translator's shader runs instead. If the heap probe fails, the runtime logs the fallback and keeps the portable layout.
+
+This option is experimental on AMD RDNA3. A larger heap can expose more of the title's requested descriptors, but it must be tested for descriptor correctness, lighting, ray-traced shadows, visual artifacts, memory use and stability before being recommended as a default. Do not copy only the portable shader folder when distributing a build that is expected to support the uncapped option; include its `uncapped/` subfolder too.
+
 ## What the log says
 
 - `shader replacements` with the folder, the usable files, those with declared structure views, those with an
