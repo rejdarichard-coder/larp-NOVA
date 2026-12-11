@@ -98,7 +98,7 @@ The following source changes are now on the development branch; they are not yet
 - Replacement-shader lookup now includes Cargo's `target/shader-replace` output and the release-package root.
 - A repeatable runtime benchmark protocol documents cold/warm runs, frame generation versus base FPS, and A/B acceptance criteria.
 
-The latest Windows CI build is still pending for the complete descriptor-layout and packaging changes. Earlier, unrelated milestones have passed Windows release builds. No on-hardware performance gain is claimed yet.
+The complete Windows x64 release build, descriptor-layout test, replacement-folder tests, payload packaging, and artifact upload all passed in [GitHub Actions run 48864403034](https://github.com/rejdarichard-coder/larp-NOVA/actions/runs/48864403034). The uploaded test payload includes both replacement-shader layouts. This verifies the build and packaging path only; no on-hardware performance gain or visual correctness of the uncapped layout is claimed yet.
 
 ## Current status
 
