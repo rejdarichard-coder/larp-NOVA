@@ -128,7 +128,7 @@ fn compile(
         .replace("999999u", "LARP_NULL_SLOT")
         .replace("606782u", "LARP_TITLE_LIMIT")
         .replace("606783u", "LARP_HEAP_VIEW_SLOT");
-    let source = format!("#include \\"view_heap_layout.hlsli\\"\\n{source}");
+    let source = format!("#include \"view_heap_layout.hlsli\"\n{source}");
     std::fs::write(&generated, source).map_err(|e| format!("{}: {e}", generated.display()))?;
     let heap_define = format!("LARP_VIEW_HEAP_SIZE={heap_size}u");
     let run = Command::new(dxc)
@@ -143,7 +143,7 @@ fn compile(
     let _ = std::fs::remove_file(&generated);
     let run = run.map_err(|e| format!("dxc ({}) did not start: {e}; name the compiler in DXC", dxc.display()))?;
     if !run.status.success() {
-        return Err(format!("{} (heap {heap_size}):\\n{}", from.display(), String::from_utf8_lossy(&run.stderr)));
+        return Err(format!("{} (heap {heap_size}):\n{}", from.display(), String::from_utf8_lossy(&run.stderr)));
     }
     std::fs::rename(&part, to).map_err(|e| format!("{}: {e}", to.display()))
 }
@@ -211,5 +211,5 @@ fn replacements() {
             }
         }
     }
-    assert!(failed.is_empty(), "replacement shaders:\\n{}", failed.join("\\n"));
+    assert!(failed.is_empty(), "replacement shaders:\n{}", failed.join("\n"));
 }
