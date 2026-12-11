@@ -641,6 +641,7 @@ fn with_views(host: &HostShader, views: &[View]) -> Result<HostShader, String> {
 /// usable one, in place of `host`'s code, with the structure views it
 /// declares added to the interface. The file's path when it did.
 const EXPERIMENTAL_DOF_HASH: &str = "456f02b52910aabc";
+const EXPERIMENTAL_RADIANCE_GI_HASH: &str = "2dc364df5d3278b8";
 
 /// Whether the user explicitly enabled the experimental DoF composite replacement.
 fn dof_composite_enabled() -> bool {
@@ -648,12 +649,21 @@ fn dof_composite_enabled() -> bool {
     *ENABLED.get_or_init(|| std::env::var("LARP_DOF_COMPOSITE").is_ok_and(|value| value == "1"))
 }
 
-fn replacement_enabled(hash: &str, stage: &str, dof_enabled: bool) -> bool {
-    hash != EXPERIMENTAL_DOF_HASH || stage != "pixel" || dof_enabled
+/// Whether the user explicitly enabled the experimental radiance-probe GI replacement.
+fn radiance_gi_enabled() -> bool {
+    static ENABLED: OnceLock<bool> = OnceLock::new();
+    *ENABLED.get_or_init(|| std::env::var("LARP_RADIANCE_GI").is_ok_and(|value| value == "1"))
+}
+
+/// Keep experimental replacements opt-in and scoped to their exact program and stage.
+fn replacement_enabled(hash: &str, stage: &str, dof_enabled: bool, radiance_enabled: bool) -> bool {
+    let dof_ok = hash != EXPERIMENTAL_DOF_HASH || stage != "pixel" || dof_enabled;
+    let radiance_ok = hash != EXPERIMENTAL_RADIANCE_GI_HASH || stage != "compute" || radiance_enabled;
+    dof_ok && radiance_ok
 }
 
 pub fn apply(hash: &str, stage: &str, host: &mut HostShader) -> Option<&'static Path> {
-    if !replacement_enabled(hash, stage, dof_composite_enabled()) {
+    if !replacement_enabled(hash, stage, dof_composite_enabled(), radiance_gi_enabled()) {
         return None;
     }
     let file = file(hash, stage)?;
@@ -915,14 +925,25 @@ mod folder_tests {
     use std::path::Path;
 
     #[test]
-    fn dof_composite_replacement_is_opt_in_and_hash_scoped() {
-        use super::{replacement_enabled, EXPERIMENTAL_DOF_HASH};
+    fn experimental_shader_replacements_are_opt_in_and_hash_scoped() {
+        use super::{replacement_enabled, EXPERIMENTAL_DOF_HASH, EXPERIMENTAL_RADIANCE_GI_HASH};
 
-        assert!(!replacement_enabled(EXPERIMENTAL_DOF_HASH, "pixel", false));
-        assert!(replacement_enabled(EXPERIMENTAL_DOF_HASH, "pixel", true));
-        assert!(replacement_enabled("e732a8b4bea4c0dd", "vertex", false));
-        assert!(replacement_enabled(EXPERIMENTAL_DOF_HASH, "vertex", false));
-        assert!(replacement_enabled("39f0e9aeb156a61c", "compute", false));
+        // DoF: exact pixel hash only; the paired vertex shader is never gated.
+        assert!(!replacement_enabled(EXPERIMENTAL_DOF_HASH, "pixel", false, false));
+        assert!(replacement_enabled(EXPERIMENTAL_DOF_HASH, "pixel", true, false));
+        assert!(replacement_enabled(EXPERIMENTAL_DOF_HASH, "vertex", false, false));
+        assert!(replacement_enabled("e732a8b4bea4c0dd", "vertex", false, false));
+
+        // Radiance-probe GI: exact compute hash only.
+        assert!(!replacement_enabled(EXPERIMENTAL_RADIANCE_GI_HASH, "compute", false, false));
+        assert!(replacement_enabled(EXPERIMENTAL_RADIANCE_GI_HASH, "compute", false, true));
+        assert!(replacement_enabled(EXPERIMENTAL_RADIANCE_GI_HASH, "pixel", false, false));
+        assert!(replacement_enabled("39f0e9aeb156a61c", "compute", false, false));
+
+        // Enabling one experiment cannot implicitly enable the other.
+        assert!(!replacement_enabled(EXPERIMENTAL_DOF_HASH, "pixel", false, true));
+        assert!(!replacement_enabled(EXPERIMENTAL_RADIANCE_GI_HASH, "compute", true, false));
+        assert!(replacement_enabled("a53a7977fe762268", "compute", false, false));
     }
 
     #[test]
