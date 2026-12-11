@@ -632,6 +632,27 @@ fn with_views(host: &HostShader, views: &[View]) -> Result<HostShader, String> {
 /// declares added to the interface. The file's path when it did.
 pub fn apply(hash: &str, stage: &str, host: &mut HostShader) -> Option<&'static Path> {
     let file = file(hash, stage)?;
+    // The portable replacement files preserve the 1,000,000-slot layout.
+    // If the host successfully probes a 2^21-slot heap, use only the matching
+    // DXIL variant; a missing wide variant falls back to the translator.
+    let wide_layout = larp_shader::emit::view_heap_limit() == (1 << 21) - 1;
+    let (path, bytes, digest_set): (&Path, &[u8], bool) = if wide_layout {
+        match file.wide.as_ref() {
+            Some(wide) => (wide.path.as_path(), wide.bytes.as_slice(), wide.digest_set),
+            None => {
+                REFUSED.fetch_add(1, Relaxed);
+                tracing::warn!(
+                    hash,
+                    stage,
+                    file = %file.path.display(),
+                    "shader replacement not used: the host selected the uncapped descriptor layout but no matching wide DXIL variant is installed; the translation is used"
+                );
+                return None;
+            }
+        }
+    } else {
+        (file.path.as_path(), file.bytes.as_slice(), file.digest_set)
+    };
     let with = match with_views(host, &file.views) {
         Ok(with) => with,
         Err(why) => {
@@ -639,7 +660,7 @@ pub fn apply(hash: &str, stage: &str, host: &mut HostShader) -> Option<&'static 
             tracing::warn!(
                 hash,
                 stage,
-                file = %file.path.display(),
+                file = %path.display(),
                 "shader replacement refused: {why}; the translation is used"
             );
             return None;
@@ -654,7 +675,7 @@ pub fn apply(hash: &str, stage: &str, host: &mut HostShader) -> Option<&'static 
         tracing::warn!(
             hash,
             stage,
-            file = %file.path.display(),
+            file = %path.display(),
             "shader replacement refused: it binds {b}, which the host does not declare for this program (it \
              declares: {}); the translation is used",
             interface(&with)
@@ -662,14 +683,14 @@ pub fn apply(hash: &str, stage: &str, host: &mut HostShader) -> Option<&'static 
         return None;
     }
     *host = with;
-    host.dxil = file.bytes.clone();
+    host.dxil = bytes.to_vec();
     // The replacement's own code says how it reads its views: no place is
-    // shown an unsigned twin for it (`crate::halves`).
+    // shown an unsigned twin for it (crate::halves).
     host.half_views.clear();
     host.half_accesses = 0;
     // And it takes every entry of its tables as a view's slot alone: none
     // is named by its bytes' place for it
-    // (`larp_shader::emit::BYTES_IN_HEAP`).
+    // (larp_shader::emit::BYTES_IN_HEAP).
     host.slot_views = host
         .user_data
         .iter()
@@ -690,18 +711,19 @@ pub fn apply(hash: &str, stage: &str, host: &mut HostShader) -> Option<&'static 
     tracing::info!(
         hash,
         stage,
-        file = %file.path.display(),
-        size = file.bytes.len(),
-        blake3 = %&blake3::hash(&file.bytes).to_hex()[..16],
-        vkd3d_hash = format_args!("{:016x}", fnv1(&file.bytes)),
-        digest = if file.digest_set { "set (the file's did not match)" } else { "kept" },
+        file = %path.display(),
+        size = bytes.len(),
+        blake3 = %&blake3::hash(bytes).to_hex()[..16],
+        vkd3d_hash = format_args!("{:016x}", fnv1(bytes)),
+        digest = if digest_set { "set (the file's did not match)" } else { "kept" },
+        layout = if wide_layout { "uncapped 2^21" } else { "portable 1,000,000" },
         structure_views = %views_text(&file.views),
         heap_structures = file.heap,
         positions = if reads_positions(file) { "read" } else { "not read" },
         interface = %interface(host),
         "shader replaced"
     );
-    Some(&file.path)
+    Some(path)
 }
 
 /// Program `hash` of `stage` does not translate: said if the folder has a
