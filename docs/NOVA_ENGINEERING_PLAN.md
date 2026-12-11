@@ -1,0 +1,90 @@
+# LARP-NOVA Engineering Plan
+
+## Target hardware and validation target
+
+- GPU: AMD Radeon RX 7800 XT, 16 GB VRAM
+- CPU: AMD Ryzen 7 7800X3D
+- System memory: 32 GB DDR5
+- Driver / OS: user reports latest AMD Adrenalin driver and latest Windows release
+- Current launch profile: Series S command script
+- Comparison profile: Series X command script
+- Primary goal: improve rendering fidelity, frame rate / frame pacing, and stability without regressing compatibility.
+
+The game environment and its compatibility status must be validated independently. No claim of GTA 6 compatibility, benchmark improvement, or game-specific optimization is made by this source audit.
+
+## Baseline-preservation rules
+
+1. Keep `main` unchanged; development takes place on `dev/nova-gta6-baseline`.
+2. Preserve the existing Series S and Series X launch paths until measured A/B testing demonstrates a safe replacement.
+3. Do not increase render resolution, texture residency, ray-tracing workload, or frame-generation complexity by default without a measured VRAM / GPU-time budget.
+4. Every performance change must have a reproducible before/after test and a rollback path.
+5. Keep compatibility fixes separate from optional fidelity enhancements.
+
+## Source audit: confirmed architecture
+
+### Upscaling and sharpening
+
+- `crates/larp-gpu/src/dlss.rs` intercepts the title's FidelityFX upscaler API and selects a host upscaler; the source documents an off switch via `LARP_UPSCALER=off`.
+- `crates/larp-gpu/src/fsr.rs` adapts the title's FidelityFX calls to AMD's runtime and selects the newest supported FSR path (FSR 4 where supported, otherwise FSR 3.1).
+- `crates/larp-gpu/src/sharpen.rs` provides a sharpening pass for DLSS output and uses FSR's own RCAS path for FSR. Sharpening is documented as off by default; the title's own upscaler path is not sharpened by this module.
+
+Audit questions:
+- Verify the actual selected upscaler, render scale, and sharpening strength at runtime on the target AMD system.
+- Measure image stability, ghosting, disocclusion behavior, fine-detail retention, and GPU cost before changing defaults.
+- Confirm whether any additional reconstruction path can be integrated without breaking the title's expected motion-vector / jitter / exposure semantics.
+
+### GPU memory
+
+- `crates/larp-gpu/src/cardmem.rs` maintains a whole-card budget and aims below the reported system budget. Its documentation warns that oversubscription can spill allocations into system memory and cause severe frame-time spikes or device removal.
+- The module classifies resource pools and has distinct handling for resources considered required versus reclaimable.
+
+Audit questions:
+- Measure peak dedicated VRAM, budget headroom, shared-memory use, eviction frequency, and allocation stalls on the 16 GB RX 7800 XT.
+- Review texture residency and upload pressure before raising any memory cap.
+- Keep a safety margin; do not equate physical VRAM capacity with the process's currently available DXGI budget.
+
+### Submission, queues, and synchronization
+
+- `crates/larp-gpu/src/queue.rs` implements host command-queue behavior and synchronization.
+- `crates/larp-gpu/src/submitzones.rs` exposes Tracy zones around submission stages, including planning, waits, execution, queue/join, present, and frame waits.
+
+Audit questions:
+- Capture Tracy traces and separate CPU submission time, synchronization waits, GPU execution time, and present pacing.
+- Inspect waits and queue serialization for avoidable stalls before attempting concurrency changes.
+- Avoid removing waits or changing fence semantics without proving resource lifetime and ordering correctness.
+
+### Ray tracing
+
+- `crates/larp-gpu/src/rt.rs` translates title ray-tracing acceleration-structure operations into host D3D12 work, including prebuild sizing and build/copy operations.
+
+Audit questions:
+- Establish ray-tracing workload cost and memory use on the target GPU.
+- Check whether acceleration-structure build/update frequency, scratch allocation, or synchronization is a measurable bottleneck.
+- Do not reduce ray-tracing quality or disable features as a default optimization.
+
+## Initial work order
+
+1. Establish reproducible Series S and Series X baselines with identical game scene, resolution, upscaler, frame-generation state, and driver settings.
+2. Capture frame-time percentiles (average, 1% low, 0.1% low), GPU busy time, CPU frame time, VRAM budget/use, shared-memory use, and Tracy submission trace.
+3. Audit upscaler selection, render-scale handling, sharpening, and frame-generation pacing.
+4. Audit card-memory budgeting, upload paths, and eviction behavior.
+5. Audit queue waits, barriers, resource lifetimes, and ray-tracing work.
+6. Implement one isolated change at a time; build, run tests, and compare against the baseline before retaining it.
+
+## Required test record
+
+For each run, record:
+- commit / branch and build profile
+- launch script (Series S or Series X)
+- game build identifier and exact test scene / route
+- output resolution and render scale
+- upscaler, sharpening, and frame-generation settings
+- driver version and Windows build
+- average FPS, 1% low, 0.1% low, frame-time graph
+- GPU utilization / busy time, clocks, power, temperature
+- dedicated VRAM use and DXGI budget; shared GPU memory
+- crashes, device-removed reason, visual artifacts, and stutter observations
+
+## Current status
+
+This is an initial source-based engineering audit and plan, not a claim that code optimizations have already been implemented or benchmarked. The first implementation should follow measured bottlenecks rather than speculative tuning.
