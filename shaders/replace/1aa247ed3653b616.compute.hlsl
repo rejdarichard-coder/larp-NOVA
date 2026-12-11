@@ -61,7 +61,7 @@ Cbv cbv(uint e)
 {
     Cbv c;
     bool placed = (e >> 31u) != 0u;
-    c.slot = min(placed ? HEAP_VIEW_SLOT : e, NULL_SLOT);
+    c.slot = min(placed ? LARP_HEAP_VIEW_SLOT : e, LARP_NULL_SLOT);
     c.base = placed ? (e << 4u) : 0u;
     return c;
 }
@@ -79,7 +79,7 @@ Raw raw(uint e)
 {
     Raw r;
     bool placed = (e >> 31u) != 0u;
-    r.slot = min(placed ? HEAP_VIEW_SLOT : e, NULL_SLOT);
+    r.slot = min(placed ? LARP_HEAP_VIEW_SLOT : e, LARP_NULL_SLOT);
     r.shift = placed ? (e << 4u) : view_shifts.Load(min(min(e, 2097151u) << 2u, MAX_BYTE));
     return r;
 }
@@ -176,7 +176,7 @@ void main(uint3 gid : SV_GroupID, uint idx : SV_GroupIndex)
     if (wide <= x || high <= y) return;      // 0x54-0x6c
 
     uint bit = 1u << (((y << 3u) & 24u) | (x & 7u));   // 0x78-0x90
-    Texture2D<float4> in_mask = ResourceDescriptorHeap[min(tbl_b(0x20u), NULL_SLOT)];
+    Texture2D<float4> in_mask = ResourceDescriptorHeap[min(tbl_b(0x20u), LARP_NULL_SLOT)];
     if ((asuint(in_mask.Load(int3(int(x >> 3u), int(y >> 2u), 0)).x) & bit) == 0u) return;   // 0x9c-0xb0
 
     Raw scale = raw(tbl_b(0x0u));
@@ -192,25 +192,25 @@ void main(uint3 gid : SV_GroupID, uint idx : SV_GroupIndex)
     uint cy = udiv_c(uint(lmul(raw_f(scale, 0x48u), lmul(cbv_f(frame, 0x1cu), fy))), cell);
 
     // 0x228-0x27c: the last slice to visit.
-    Texture2D<float4> cell_depth = ResourceDescriptorHeap[min(tbl_a(0x5a0u), NULL_SLOT)];
-    Buffer<float4> limits = ResourceDescriptorHeap[min(tbl_a(0xc0u), NULL_SLOT)];
-    Texture2D<float4> tile_depth = ResourceDescriptorHeap[min(tbl_b(0x40u), NULL_SLOT)];
+    Texture2D<float4> cell_depth = ResourceDescriptorHeap[min(tbl_a(0x5a0u), LARP_NULL_SLOT)];
+    Buffer<float4> limits = ResourceDescriptorHeap[min(tbl_a(0xc0u), LARP_NULL_SLOT)];
+    Texture2D<float4> tile_depth = ResourceDescriptorHeap[min(tbl_b(0x40u), LARP_NULL_SLOT)];
     float deep = f16tof32(asuint(limits.Load(1024).x) & 0xffffu);
     float range = med3(cell_depth.Load(int3(int(cx), int(cy), 0)).y, raw_f(scale, 0x34u), deep);
     float depth = tile_depth.Load(int3(int(x & 0x1fffffffu), int(y & 0x1fffffffu), 0)).x;
     float reach = sat(lmul(depth, rcp_c(range)));
     uint last = min(slices - 1u, uint(lmul(float(slices), reach)));
 
-    Buffer<float4> cells = ResourceDescriptorHeap[min(tbl_a(0x2c0u), NULL_SLOT)];
+    Buffer<float4> cells = ResourceDescriptorHeap[min(tbl_a(0x2c0u), LARP_NULL_SLOT)];
     bool lit = any_slice_lit(cells, slices * cx * rows + slices * cy, last);
     uint slot = reserve_slot(frame, raw(tbl_b(0x60u)), lit);
 
     // 0x780-0x794: the entry, the tile's pixel in both halves, in the four components.
-    RWBuffer<float4> entries = ResourceDescriptorHeap[min(tbl_b(0x80u), NULL_SLOT)];
+    RWBuffer<float4> entries = ResourceDescriptorHeap[min(tbl_b(0x80u), LARP_NULL_SLOT)];
     entries[min(slot, MAX_ELEMENT)] = asfloat((y << 19u) | (x << 3u)).xxxx;
 
     // 0x79c: the tile's bit in the output mask.
-    RWTexture2D<uint> out_mask = ResourceDescriptorHeap[min(tbl_b(0xa0u), NULL_SLOT)];
+    RWTexture2D<uint> out_mask = ResourceDescriptorHeap[min(tbl_b(0xa0u), LARP_NULL_SLOT)];
     uint was;
     InterlockedOr(out_mask[uint2(x >> 3u, y >> 2u)], bit, was);
 }
