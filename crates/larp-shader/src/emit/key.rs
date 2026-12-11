@@ -46,9 +46,9 @@ pub const REVISIONS: &[(&str, u32)] = &[
     ("mesh_counts_exact", 1),
     // `LARP_MESH_EDGE_FLAGS=1`.
     ("mesh_edge_flags", 1),
-    // AMD: a scalar descriptor joined after a per-lane skip made non-uniform, not widened
-    // (`lower::Lower::split_join`).
-    ("amd_split_joins", 1),
+    // AMD: selected compute-program descriptor joins may widen around per-lane branches;
+    // all other programs retain non-uniform handles (`lower::Lower::split_join`).
+    ("amd_split_joins", 2),
 ];
 
 /// Whether this host takes the path of the revision named `name`; one not
