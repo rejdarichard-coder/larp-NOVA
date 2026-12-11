@@ -71,7 +71,7 @@ pub fn stage_name(stage: HwStage) -> Option<&'static str> {
 }
 
 /// A resource bound by register, as `PSV0` lists it.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Binding {
     /// PSV resource type: 1 sampler, 2 CBV, 3 to 5 SRV (typed, raw,
     /// structured), 6 to 9 UAV (the same, and structured with a counter).
@@ -140,6 +140,8 @@ struct File {
     /// Whether the file's digest was wrong (zero: compiled without
     /// validation) and was set.
     digest_set: bool,
+    /// The same replacement compiled for the 2^21-slot descriptor layout.
+    wide: Option<WideFile>,
     bindings: Vec<Binding>,
     /// The structure views its `.views` file declares (none without one).
     views: Vec<View>,
@@ -147,6 +149,12 @@ struct File {
     heap: bool,
     /// Its `.interface` file, for a program that does not translate.
     interface: Option<Interface>,
+}
+
+struct WideFile {
+    path: PathBuf,
+    bytes: Vec<u8>,
+    digest_set: bool,
 }
 
 /// The usable files of the folder, or why the folder was not read.
@@ -232,7 +240,27 @@ fn read(dir: &Path) -> Result<HashMap<(String, &'static str), File>, String> {
         paths.into_iter().partition(|p| p.extension().is_some_and(|e| e == "interface"));
     for path in paths {
         match load(&path) {
-            Ok((key, file)) => {
+            Ok((key, mut file)) => {
+                let wide_path = dir.join("uncapped").join(path.file_name().unwrap_or_default());
+                if wide_path.is_file() {
+                    match load(&wide_path) {
+                        Ok((wide_key, wide)) if wide_key == key && wide.bindings == file.bindings => {
+                            file.wide = Some(WideFile {
+                                path: wide.path,
+                                bytes: wide.bytes,
+                                digest_set: wide.digest_set,
+                            });
+                        }
+                        Ok(_) => tracing::warn!(
+                            file = %wide_path.display(),
+                            "uncapped shader replacement refused: its identity or bindings differ from the portable variant"
+                        ),
+                        Err(why) => tracing::warn!(
+                            file = %wide_path.display(),
+                            "uncapped shader replacement refused: {why}"
+                        ),
+                    }
+                }
                 files.insert(key, file);
             }
             Err(why) => {
@@ -298,6 +326,7 @@ fn read(dir: &Path) -> Result<HashMap<(String, &'static str), File>, String> {
         usable = files.len(),
         with_structure_views = files.values().filter(|f| !f.views.is_empty()).count(),
         with_interface = files.values().filter(|f| f.interface.is_some()).count(),
+        with_uncapped = files.values().filter(|f| f.wide.is_some()).count(),
         refused,
         "shader replacements: folder read"
     );
@@ -447,6 +476,7 @@ fn load(path: &Path) -> Result<((String, &'static str), File), String> {
         views: Vec::new(),
         heap: false,
         interface: None,
+        wide: None,
     };
     Ok(((hash, stage), file))
 }
