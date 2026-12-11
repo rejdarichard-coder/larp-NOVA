@@ -137,6 +137,16 @@ pub(crate) struct Translated {
     pub(crate) replaced: bool,
 }
 
+/// Whether this translated container is selected by `LARP_SHADER_SAVE_HASHES`.
+/// With no filter, `LARP_SHADER_SAVE` keeps its original save-all behavior.
+fn shader_save_selected(hash: &str) -> bool {
+    static FILTER: OnceLock<Option<String>> = OnceLock::new();
+    FILTER
+        .get_or_init(|| std::env::var("LARP_SHADER_SAVE_HASHES").ok())
+        .as_ref()
+        .is_none_or(|wanted| wanted.split(',').any(|value| value.trim().eq_ignore_ascii_case(hash)))
+}
+
 impl Shader {
     /// The translation, made on first use; a shader that does not
     /// translate is logged once.
@@ -162,15 +172,27 @@ impl Shader {
                     done = Ok(t);
                     without = true;
                 }
-                // `LARP_SHADER_SAVE=<dir>`: each shader as the title gave it (`.cdxil`) and as
-                // translated (`.dxil`), by the hash crash reports name it with
-                if let Some(dir) = std::env::var_os("LARP_SHADER_SAVE") {
+                // `LARP_SHADER_SAVE=<dir>`: save the title's container (`.cdxil`) and
+                // translated host shader (`.dxil`). `LARP_SHADER_SAVE_HASHES` optionally
+                // limits the dump to a comma-separated list of 16-digit container hashes, so a
+                // profiler hotspot can be captured without dumping every shader in the title.
+                if let Some(dir) = std::env::var_os("LARP_SHADER_SAVE")
+                    && shader_save_selected(&self.hash)
+                {
                     let dir = std::path::PathBuf::from(dir);
                     let _ = std::fs::create_dir_all(&dir);
                     let stem = format!("{}.{}", self.hash, self.stage);
-                    let _ = std::fs::write(dir.join(format!("{stem}.cdxil")), &self.container);
-                    if let Ok(t) = &done {
-                        let _ = std::fs::write(dir.join(format!("{stem}.dxil")), &t.host.dxil);
+                    let container = dir.join(format!("{stem}.cdxil"));
+                    if std::fs::write(&container, &self.container).is_ok() {
+                        if let Ok(t) = &done {
+                            let _ = std::fs::write(dir.join(format!("{stem}.dxil")), &t.host.dxil);
+                        }
+                        tracing::info!(
+                            hash = %self.hash,
+                            stage = self.stage,
+                            folder = %dir.display(),
+                            "shader save: selected title container written for offline analysis"
+                        );
                     }
                 }
                 // Our own code for the program in place of the translation's, its bindings the

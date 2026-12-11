@@ -137,3 +137,11 @@ The runtime has built-in nonblocking per-pipeline/program GPU timestamp collecti
 
 F9's GPU-busy figure is host-queue occupancy, not hardware engine utilization. Add AMD Adrenalin GPU utilization, clock, power and temperature telemetry to each unprofiled benchmark.
 
+## First shader-level GPU hotspot capture
+
+The latest run used `gpu_card_times=on`, XeSS frame generation 2x, FSR Performance, ray tracing on, drawn pipeline hold, and the uncapped view heap. Settled 5-second windows show 28.2–29.5 rendered FPS (33.9–35.5 ms/frame); XeSS reports 28–29.5 title presents/s and 56–59 images/s. Process private resident memory plateaus around 10.2 GB.
+
+In settled reports, timestamped graphics-queue work is around 28.2–29.2 ms/frame. The single heaviest shader is the draw group vertex `e732a8b4bea4c0dd` + pixel `456f02b52910aabc`, with the pixel shader taking 4.63–4.81 ms/frame. The next distinct items include compute `39f0e9aeb156a61c` (~1.68–1.70 ms/frame), compute `2dc364df5d3278b8` (~0.60 ms/frame), other ~0.5 ms programs, and ray-tracing structure builds (~0.52 ms/frame). The report also shows ~5.7–5.9 ms/frame between lists, mainly time a sent submission was not yet begun (~4.8–4.9 ms/frame). The host's separate 9.3–9.8 ms "on the GPU" field is a submission-thread wait measurement, not a GPU timestamp. Keep those meanings separate.
+
+The Present call is still ~22–23 ms, but XeLL wait remains zero and XeSS is preferred for smoothness: do not switch frame generation. The shader hash is also the first 16 digits of the original container's BLAKE3, so dump just that shader using `shader_save_hashes=456f02b52910aabc` and inspect the `.cdxil` plus translated `.dxil` before altering HLSL or adding a replacement.
+

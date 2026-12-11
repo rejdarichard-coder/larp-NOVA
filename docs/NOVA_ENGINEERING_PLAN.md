@@ -178,3 +178,19 @@ Optimization order:
 3. Re-run the same scene with profiler off; measure title FPS, frame-time lows, Adrenalin engine telemetry and DXGI budget.
 4. Move FSR render scale upward toward Balanced and test higher texture detail only after the GPU optimizations hold.
 
+## GPU shader profile findings and targeted dump (2026-12-11)
+
+The first `gpu_card_times=on` capture successfully identified a stable graphics hotspot.
+
+- In settled 5-second windows, the title runs about 28.2–29.5 rendered FPS, with 33.9–35.5 ms/frame. XeSS 2x is active at about 28–29.5 title presents/s and 56–59 displayed pictures/s. The worst earlier overlay lows include startup/transition time; settled present intervals are mostly mid-30 ms, with a single observed longer interval in one window.
+- Graphics-queue timestamped work is about 28.2–29.2 ms per frame in settled windows. The compute queue is reported as 0 ms in these summaries (this is the logger's separate host compute queue, not proof no compute shaders run; compute shader programs are reported inside the measured graphics queue).
+- The largest shader group is vertex `e732a8b4bea4c0dd` + pixel `456f02b52910aabc`, around 4.63–4.81 ms/frame, with the pixel program alone at the same amount in the last-stage ranking. Next distinct workloads include compute `39f0e9aeb156a61c` (~1.68–1.70 ms/frame), compute `2dc364df5d3278b8` (~0.60 ms/frame), several ~0.5 ms draw/compute groups, and the layer's ray-tracing structure builds (~0.52 ms/frame). The top pixel shader is therefore the first concrete shader optimization target; do not assume it is itself a ray-tracing cost.
+- The timing report shows about 5.65–5.85 ms/frame of between-list gaps, mostly a submission sent but not begun (roughly 4.8–4.9 ms/frame). The separate frame summary says 1.2–1.3 ms/frame preparing, and 9.3–9.8 ms in the submission-thread GPU wait field; neither should be confused with the timestamped per-program GPU work.
+- The host Present call remains around 22–23 ms in settled windows and XeLL's own wait is zero. Keep XeSS enabled; Present duration alone is not evidence to change the user's preferred frame generator.
+- Process private resident memory plateaus around 10.2 GB. The F9 capture reports 11.5 GB VRAM use against a 12.4 GB system budget; retain conservative streamed texture detail until a quality/residency change is measured.
+- The run selected the uncapped descriptor heap, loaded all 86 available uncapped replacements, and refused zero replacements. There is one pre-existing warning about a zero-count unordered buffer view left null; the rpcrt4 host-policy refusal and AMD 16-worker conservative-cap warning are unrelated to the dominant shader timing.
+
+### Exact shader capture
+
+The profiler hash is the first 16 hexadecimal digits of the BLAKE3 of the title's original shader container, the same hash used by `LARP_SHADER_SAVE`. `crates/larp-gpu/src/pipeline.rs` now allows `LARP_SHADER_SAVE_HASHES` to filter the existing `LARP_SHADER_SAVE` directory to selected hashes. For this session, capture only pixel shader `456f02b52910aabc` (and its translated DXIL) to avoid dumping every title shader. Then inspect the original container, translated bindings and instruction profile before writing any replacement.
+
