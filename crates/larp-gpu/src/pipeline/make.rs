@@ -1661,8 +1661,16 @@ fn worker_count() -> usize {
         None => (logical * 3 / 4).clamp(2, 24),
     };
     // On AMD the default is at most 8: the driver's compiler (amdxc64) crashes under parallel
-    // load (gamingwithhomie/larp #208, v1.1.12-amd); LARP_PRELOAD_THREADS still wins.
-    let workers = if env_val.is_none() && larp_shader::emit::host_is_amd_now() { workers.min(8) } else { workers };
+    // load (gamingwithhomie/larp #208, v1.1.12-amd); explicit overrides still win.
+    let amd = larp_shader::emit::host_is_amd_now();
+    let workers = if env_val.is_none() && amd { workers.min(8) } else { workers };
+    if amd && env_val.is_some() && workers > 8 {
+        tracing::warn!(
+            workers,
+            recommended = 8,
+            "AMD pipeline worker override exceeds the driver's conservative parallelism cap; reduce LARP_PRELOAD_THREADS if shader compilation is unstable"
+        );
+    }
     tracing::info!(workers, "host pipeline workers: started");
     workers
 }
