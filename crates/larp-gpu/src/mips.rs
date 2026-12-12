@@ -444,7 +444,7 @@ unsafe impl Sync for Memory {}
 impl Memory {
     /// `len` zeroed bytes.
     fn zeroed(len: usize) -> Arc<Memory> {
-        let at = Box::into_raw(vec![0u8; len].into_boxed_slice()).cast::<u8>();
+        let at = Box::into_raw(crate::nova_next::allocate(len)).cast::<u8>();
         Arc::new(Memory { at, len })
     }
 
@@ -462,7 +462,7 @@ impl Memory {
 impl Drop for Memory {
     fn drop(&mut self) {
         // SAFETY: the box `zeroed` made, freed only here.
-        drop(unsafe { Box::from_raw(std::ptr::slice_from_raw_parts_mut(self.at, self.len)) });
+        crate::nova_next::recycle(unsafe { Box::from_raw(std::ptr::slice_from_raw_parts_mut(self.at, self.len)) });
     }
 }
 
@@ -786,6 +786,8 @@ pub fn read_into(handle: u64, offset: u64, len: u64) -> *mut u8 {
     }
     add(READS, 1);
     add(READ_BYTES, len);
+    // Allocate before taking the handles lock. Registration stays atomic.
+    let memory = Memory::zeroed(len as usize);
     with_mips(|m| {
         let mut check = None;
         let change = match mip_record(m, handle) {
@@ -837,7 +839,6 @@ pub fn read_into(handle: u64, offset: u64, len: u64) -> *mut u8 {
                 }
             }
         };
-        let memory = Memory::zeroed(len as usize);
         let at = memory.at;
         m.buffers.insert(
             at as usize,
@@ -1656,6 +1657,8 @@ struct Store {
     /// Bytes dropped that the system may count still: submissions started
     /// and the frame at the drop, the bytes.
     going: VecDeque<(u64, u64, u64)>,
+    retired: crate::nova_next::Retired,
+    pressure: crate::nova_next::Pressure,
     /// The frame of the last look at the card's memory ([`Store::trim`]).
     looked: u64,
 }
@@ -1753,18 +1756,24 @@ impl Store {
             return;
         };
         let finished = crate::host::finished();
-        self.going.retain(|&(started, at, _)| finished < started || frame < at + GOING_FRAMES);
+        if crate::nova_next::batch() {
+            self.retired.collect(finished, frame, GOING_FRAMES);
+        } else {
+            self.going.retain(|&(started, at, _)| finished < started || frame < at + GOING_FRAMES);
+        }
         // `LARP_KEPT_MIPS_MB`: no more than that kept, whatever the heaps'
         // free space says (it counts every pool's holes, which a texture of
         // another size does not fit: #889).
         if let Some(cap) = kept_cap() {
+            let large = crate::console::current() == crate::console::Console::SeriesX;
+            let cap = self.pressure.cap(cap, f.target().saturating_sub(f.used), f.reserve(), large);
             while self.kept_bytes > cap {
                 if self.drop_oldest(frame).is_none() {
                     break;
                 }
             }
         }
-        let going: u64 = self.going.iter().map(|g| g.2).sum();
+        let going = self.retired.bytes + self.going.iter().map(|g| g.2).sum::<u64>();
         let asked = (f.used + f.reserve()).saturating_sub(f.target());
         if asked == 0 {
             return;
@@ -1783,7 +1792,11 @@ impl Store {
         let (_, name) = self.kept.pop_first()?;
         let s = self.by_name.remove(&name)?;
         self.kept_bytes = self.kept_bytes.saturating_sub(s.bytes);
-        self.going.push_back((crate::host::started(), frame, s.bytes));
+        if crate::nova_next::batch() {
+            self.retired.record(crate::host::started(), frame, s.bytes);
+        } else {
+            self.going.push_back((crate::host::started(), frame, s.bytes));
+        }
         add(DROPPED, 1);
         add(DROPPED_BYTES, s.bytes);
         crate::cardmem::add(crate::cardmem::KEPT_DROPPED, 1);

@@ -136,3 +136,35 @@ The shader build uses up to four DXC processes (skuza-oss/vodka f6e2b6cf5).
 This affects compilation during packaging. It has no direct frame-rate benefit.
 See NOVA-source.zip for source and GPL terms. No Radeon timing or image
 quality result is established by the automated tests.
+
+## NOVA Next 01 — AMD texture streaming
+
+Branch dev/nova-next starts at 16f0bc7. The AMD adapter ID enables the
+following independent experiments. Set all three to '0' in bin/nova.ps1
+and restart for the previous streaming path. Compare the same profile
+and warm route, including a second pass through the same blocks.
+
+* LARP_NEXT_READS moves transient allocations outside the mip lock.
+  A worker clears returned buffers before publication. Exact-size hits
+  cover 64 KiB through 4 MiB. The ready cache holds at most 32 MiB of
+  system RAM plus up to 20 MiB queued or being cleared. Compare deltas
+  in "NOVA Next read reuse totals" alongside frame times and system RAM.
+* LARP_NEXT_BUDGET limits inactive cached mips near the DXGI target.
+  Series S uses a 128 MiB guard above the existing reserve and a 128 MiB
+  cache ceiling under pressure. Series X starts earlier with a 256 MiB
+  guard and a 96 MiB ceiling. Recovery requires 30 trim samples with
+  256 MiB extra room. These are experimental thresholds. A lower manual
+  ceiling still wins and 'off' bypasses the cap. Watch for extra reads
+  on return trips. No live mip level or console memory setting changes.
+* LARP_NEXT_RETIRE groups accounting by submission and frame. Both
+  original completion conditions still apply. No GPU fence changes.
+
+Research references (GitHub repository and commit)
+* iceboerg00/larp-amd 42f4bfc7d — fixed cache ceiling and memory tradeoff
+* larpcity/larp 623fb733f — separating lock and trim costs
+* iPixzl/larp 13d9b4f15 — shortening upload lock lifetimes
+* skuza-oss/vodka a3afc7a9e — transient read pooling. NOVA uses an
+  independent exact-length, zero-before-reuse implementation.
+* edwardteach247/ButterCream 6b5e360ac and neon-agi/tequila ae2e2cd8a
+  were screened for pacing and unified-memory approaches. This build
+  keeps queue timing and discrete Radeon memory semantics unchanged.

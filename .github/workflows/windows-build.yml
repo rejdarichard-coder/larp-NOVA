@@ -5,10 +5,12 @@ on:
     branches:
       - dev/nova-gta6-baseline
       - dev/nova-next-milestone
+      - dev/nova-next
   pull_request:
     branches:
       - dev/nova-gta6-baseline
       - dev/nova-next-milestone
+      - dev/nova-next
   workflow_dispatch:
 
 concurrency:
