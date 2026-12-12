@@ -1431,6 +1431,7 @@ pub extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u8) -> u
                 list,
                 title_list,
                 &crate::dlssfg::Dispatched {
+                    frame_ms,
                     depth: title_depth,
                     vectors: title_vectors,
                     render,

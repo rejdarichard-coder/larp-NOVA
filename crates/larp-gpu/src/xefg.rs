@@ -251,7 +251,9 @@ struct Running {
     id: u32,
     flags: u32,
     enabled: bool,
-    tagged: bool,
+    previous: Option<crate::xefg_next::Source>,
+    timing: bool,
+    history: bool,
     /// The frame id last given to `xellSleep`.
     slept: Option<u32>,
     meter: Meter,
@@ -265,6 +267,9 @@ struct Meter {
     presents: u32,
     shown: u64,
     longest_ms: f32,
+    intervals: crate::xefg_next::Intervals,
+    timed: u32,
+    resets: u32,
     over_50: u32,
     over_100: u32,
     untagged: u32,
@@ -281,6 +286,9 @@ impl Meter {
             presents: 0,
             shown: 0,
             longest_ms: 0.0,
+            intervals: Default::default(),
+            timed: 0,
+            resets: 0,
             over_50: 0,
             over_100: 0,
             untagged: 0,
@@ -295,6 +303,7 @@ impl Meter {
         if let Some(last) = self.last {
             let ms = now.duration_since(last).as_secs_f32() * 1000.0;
             self.longest_ms = self.longest_ms.max(ms);
+            self.intervals.add(ms);
             self.over_50 += u32::from(ms > 50.0);
             self.over_100 += u32::from(ms > 100.0);
         }
@@ -303,6 +312,10 @@ impl Meter {
         self.shown += u64::from(shown.max(1));
         let secs = now.duration_since(self.start).as_secs_f64();
         if secs >= 5.0 {
+            tracing::info!(
+                "NOVA XeFG host present intervals (ms) p95 {} p99 {}, {} timed tags, {} history resets",
+                self.intervals.percentile(95), self.intervals.percentile(99), self.timed, self.resets,
+            );
             tracing::info!(
                 "XeSS frame generation: {:.1} presents a second, {:.1} pictures shown; between presents longest {:.1} ms, {} over 50 ms, {} over 100 ms; {} without inputs, {} paused; XeLL waited {:.1} ms a present, longest {:.1}",
                 f64::from(self.presents) / secs,
@@ -402,7 +415,11 @@ pub(crate) fn swap_chain(
         multiplier = interpolated + 1,
         "XeSS frame generation: its swap chain presents"
     );
-    *held() = Some(Running { fg, xell, id: 0, flags, enabled: false, tagged: false, slept: None, meter: Meter::new() });
+    let timing = std::env::var("LARP_NEXT_XEFG_TIME").as_deref() == Ok("1");
+    let history = std::env::var("LARP_NEXT_XEFG_HISTORY").as_deref() == Ok("1");
+    *held() = Some(Running {
+        fg, xell, id: 0, flags, enabled: false, previous: None, timing, history, slept: None, meter: Meter::new(),
+    });
     PRESENTS.store(true, Relaxed);
     SHOWN_EACH.store(0, Relaxed);
     // SAFETY: the SDK hands out an IDXGISwapChain4 with a reference for us.
@@ -446,7 +463,6 @@ pub(crate) fn tag(
             (api.xell_marker)(r.xell, id, marker);
         }
     }
-    r.tagged = false;
     let Some(input) = crate::dlssfg::take_for_xefg() else {
         r.meter.untagged += 1;
         set_enabled(api, r, false);
@@ -473,13 +489,16 @@ pub(crate) fn tag(
     };
     let rest = crate::dlssfg::XEFG_INPUT_STATE;
     let (view, projection) = input.camera.map_or((IDENTITY, IDENTITY), |(v, p)| (flat(v), flat(p)));
+    let source = crate::xefg_next::Source { render: input.render, output: size, camera: input.camera.is_some() };
+    let (frame_render_time, discontinuity) =
+        crate::xefg_next::metadata(input.frame_ms, r.previous, source, r.timing, r.history);
     let constants = FrameConstants {
         view,
         projection,
         jitter: input.jitter,
         motion_scale: input.vectors_scale,
-        reset_history: u32::from(input.reset || !r.enabled),
-        frame_render_time: 0.0,
+        reset_history: u32::from(input.reset || !r.enabled || discontinuity),
+        frame_render_time,
     };
     let raw = list.as_raw();
     // SAFETY: a live context and an open list; the resources live until the list has run (the frame's copies are
@@ -506,7 +525,9 @@ pub(crate) fn tag(
         // Some may have been tagged (recorded into the list) before the failure.
         return Some([input.depth, input.vectors]);
     }
-    r.tagged = true;
+    r.previous = Some(source);
+    r.meter.timed += u32::from(frame_render_time > 0.0);
+    r.meter.resets += constants.reset_history;
     set_enabled(api, r, true);
     Some([input.depth, input.vectors])
 }
@@ -575,7 +596,10 @@ pub(crate) fn after_present() {
         set_enabled(api, r, false);
         return;
     }
-    if status.frames_presented > 1 {
+    // Do not leave a stale 2x badge on a single-picture present.
+    if status.frames_presented <= 1 {
+        SHOWN_EACH.store(0, Relaxed);
+    } else {
         if GENERATED.fetch_add(u64::from(status.frames_presented - 1), Relaxed) == 0 {
             tracing::info!(shown = status.frames_presented, "XeSS frame generation: generating");
         }

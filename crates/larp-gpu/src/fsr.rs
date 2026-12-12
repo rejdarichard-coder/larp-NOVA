@@ -370,28 +370,31 @@ pub(crate) fn dispatch(ctx: &Context, ctx_flags: u32, desc: *const u8, title_lis
         // Each resource stated as the title states it, where that holds
         // the runtime's use; else moved for the dispatch (module comment).
         let needs = |i: usize| if i == OUTPUT { ffx::STATE_UNORDERED_ACCESS } else { ffx::STATE_COMPUTE_READ };
-        let moved: Vec<(usize, u32, u32)> = (0..7)
-            .filter(|&i| !named[i].is_null() && crate::resource::host_side(named[i]).is_some())
-            .filter(|&i| title.resources[i].state & needs(i) == 0)
-            .map(|i| (i, legacy_state(title.resources[i].state), legacy_state(needs(i))))
-            .collect();
-        for &(i, from, to) in &moved {
+        // Fixed dispatch ABI, seven slots. See larpcity/larp d5d83e63a.
+        // Test state before resolving a host resource already in that state.
+        let moved: [_; 7] = std::array::from_fn(|i| {
+            let state = title.resources[i].state;
+            if named[i].is_null() || state & needs(i) != 0 || crate::resource::host_side(named[i]).is_none() {
+                None
+            } else {
+                Some((i, legacy_state(state), legacy_state(needs(i))))
+            }
+        });
+        for &(i, from, to) in moved.iter().flatten() {
             crate::barriers::title_transition(list, named[i] as usize, u32::MAX, from, to);
         }
-        let host: Vec<_> = (0..7)
-            .map(|i| match i {
-                OUTPUT => crate::dlss::output_resource(list, named[i]),
-                _ => crate::dlss::input_resource(list, named[i]),
-            })
-            .collect();
-        let missing: Vec<usize> = REQUIRED.into_iter().chain([OUTPUT]).filter(|&i| host[i].is_none()).collect();
+        let host: [_; 7] = std::array::from_fn(|i| match i {
+            OUTPUT => crate::dlss::output_resource(list, named[i]),
+            _ => crate::dlss::input_resource(list, named[i]),
+        });
+        let required = || REQUIRED.into_iter().chain([OUTPUT]);
         let mut result = None;
-        if missing.is_empty() {
+        if required().all(|i| host[i].is_some()) {
             let mut d = title;
             d.header.next = std::ptr::null_mut();
             d.command_list = list.list.as_raw();
             for (i, resource) in d.resources.iter_mut().enumerate() {
-                let stated = if moved.iter().any(|m| m.0 == i) { needs(i) } else { title.resources[i].state };
+                let stated = if moved[i].is_some() { needs(i) } else { title.resources[i].state };
                 *resource = match host[i] {
                     Some(h) => ffx::resource(h, stated),
                     None => ffx::Resource::NONE,
@@ -409,13 +412,13 @@ pub(crate) fn dispatch(ctx: &Context, ctx_flags: u32, desc: *const u8, title_lis
             static SAID: AtomicBool = AtomicBool::new(false);
             if !SAID.swap(true, Relaxed) {
                 tracing::warn!(
-                    missing = ?missing,
+                    missing = ?required().filter(|&i| host[i].is_none()).collect::<Vec<_>>(),
                     "FSR: a dispatch recorded nothing; a resource the title named (by its place: colour 0, depth 1, \
                      motion vectors 2, output 6) has no host copy, and the output keeps what it had (said once; counted)"
                 );
             }
         }
-        for &(i, from, to) in &moved {
+        for &(i, from, to) in moved.iter().flatten() {
             crate::barriers::title_transition(list, named[i] as usize, u32::MAX, to, from);
         }
         let Some(result) = result else { return };
@@ -435,6 +438,7 @@ pub(crate) fn dispatch(ctx: &Context, ctx_flags: u32, desc: *const u8, title_lis
             list,
             title_list,
             &crate::dlssfg::Dispatched {
+                frame_ms: title.frame_ms,
                 depth: named[1],
                 vectors: named[2],
                 render: title.render,

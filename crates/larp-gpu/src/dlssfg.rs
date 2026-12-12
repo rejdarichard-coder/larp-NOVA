@@ -443,6 +443,7 @@ fn available_fsr() -> Result<u32, String> {
 /// What the layer's answer to the title's upscaler dispatch (DLSS's or
 /// FSR's) knows of the frame.
 pub(crate) struct Dispatched {
+    pub frame_ms: f32,
     /// The title's depth and motion vector textures.
     pub depth: This,
     pub vectors: This,
@@ -472,6 +473,7 @@ struct InputCopies {
 
 /// A frame's inputs, from its dispatch to its present.
 struct Inputs {
+    frame_ms: f32,
     copies: Arc<InputCopies>,
     render: [u32; 2],
     /// The part of the motion vector texture the frame uses.
@@ -622,6 +624,7 @@ pub(crate) fn dispatched(list: &HostList, title_list: This, d: &Dispatched) {
     list.hold(Box::new(copies.clone()));
     COPIED.fetch_add(1, Relaxed);
     let inputs = Inputs {
+        frame_ms: d.frame_ms,
         copies,
         render: d.render,
         vectors_size: if d.vectors_at_output { d.upscale } else { d.render },
@@ -673,6 +676,8 @@ pub(crate) fn submitted(lists: &[This]) {
 /// jitter, a reset, the flags, and the camera as world-to-view and view-to-clip matrices (row vectors, row-major), if
 /// the title's record is its camera. From MrEikka/jaxe.
 pub(crate) struct XefgInputs {
+    pub(crate) frame_ms: f32,
+    pub(crate) render: [u32; 2],
     pub(crate) depth: ID3D12Resource,
     pub(crate) vectors: ID3D12Resource,
     pub(crate) vectors_size: [u32; 2],
@@ -690,6 +695,8 @@ pub(crate) fn take_for_xefg() -> Option<XefgInputs> {
     let i = held(&SUBMITTED).take()?;
     let camera = i.camera.as_ref().and_then(|c| View::of(c, &i)).map(|v| (single(&v.from_world), single(&v.to_clip)));
     Some(XefgInputs {
+        frame_ms: i.frame_ms,
+        render: i.render,
         depth: i.copies.depth.clone(),
         vectors: i.copies.vectors.clone(),
         vectors_size: i.vectors_size,

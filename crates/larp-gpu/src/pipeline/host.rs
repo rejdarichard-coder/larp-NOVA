@@ -622,12 +622,20 @@ impl HostPipeline {
         let mut ranges: Vec<Box<D3D12_DESCRIPTOR_RANGE1>> = Vec::new();
         let mut samplers = Vec::new();
         let mut bound = Vec::new();
-        for &(shader, visibility, quad) in &stages {
+        let first = stages.len() == 2 && crate::nova_next::constants_first();
+        let mut constants = [None; 2];
+        if first {
+            for (slot, &(shader, visibility, quad)) in constants.iter_mut().zip(&stages) {
+                let words = translation(shader, quad)?.host.user_data_dwords();
+                *slot = append_constants(&mut params, words, visibility);
+            }
+        }
+        for (index, &(shader, visibility, quad)) in stages.iter().enumerate() {
             let translated = translation(shader, quad)?;
             let t = &translated.host;
             let mut stage = Stage {
                 shader: shader.clone(),
-                user_data: None,
+                user_data: constants.get(index).copied().flatten(),
                 root_cbvs: Vec::new(),
                 root_srvs: Vec::new(),
                 root_uavs: Vec::new(),
@@ -638,19 +646,8 @@ impl HostPipeline {
                 plan: Plan::of(translated),
             };
             let dwords = t.user_data_dwords();
-            if dwords > 0 {
-                stage.user_data = Some((params.len() as u32, dwords));
-                params.push(D3D12_ROOT_PARAMETER1 {
-                    ParameterType: D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS,
-                    Anonymous: D3D12_ROOT_PARAMETER1_0 {
-                        Constants: D3D12_ROOT_CONSTANTS {
-                            ShaderRegister: 0,
-                            RegisterSpace: USER_DATA_SPACE,
-                            Num32BitValues: dwords,
-                        },
-                    },
-                    ShaderVisibility: visibility,
-                });
+            if !first {
+                stage.user_data = append_constants(&mut params, dwords, visibility);
             }
             for (slots, kind, out) in [
                 (
@@ -1245,6 +1242,44 @@ fn code_bytes(code: &D3D12_SHADER_BYTECODE) -> Vec<u8> {
     }
     // SAFETY: a translation's own bytes, alive while its shader is.
     unsafe { std::slice::from_raw_parts(code.pShaderBytecode.cast::<u8>(), code.BytecodeLength) }.to_vec()
+}
+
+// AMD root layout inspired by larpcity/larp 4f8d39687 (GPL).
+// Record indices at insertion. Later view/table indices are assigned
+// against this same array, including any preceding stage constants.
+fn append_constants(
+    params: &mut Vec<D3D12_ROOT_PARAMETER1>,
+    dwords: u32,
+    visibility: D3D12_SHADER_VISIBILITY,
+) -> Option<(u32, u32)> {
+    if dwords > 0 {
+        let index = params.len() as u32;
+        params.push(D3D12_ROOT_PARAMETER1 {
+            ParameterType: D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS,
+            Anonymous: D3D12_ROOT_PARAMETER1_0 {
+                Constants: D3D12_ROOT_CONSTANTS {
+                    ShaderRegister: 0,
+                    RegisterSpace: USER_DATA_SPACE,
+                    Num32BitValues: dwords,
+                },
+            },
+            ShaderVisibility: visibility,
+        });
+        Some((index, dwords))
+    } else {
+        None
+    }
+}
+
+#[test]
+fn nova_constants_skip_empty_stages_and_preserve_visibility() {
+    let mut p = Vec::new();
+    assert_eq!(append_constants(&mut p, 0, D3D12_SHADER_VISIBILITY_MESH), None);
+    assert_eq!(append_constants(&mut p, 4, D3D12_SHADER_VISIBILITY_VERTEX), Some((0, 4)));
+    assert_eq!(append_constants(&mut p, 8, D3D12_SHADER_VISIBILITY_PIXEL), Some((1, 8)));
+    assert_eq!(p.len(), 2);
+    assert!(p[0].ShaderVisibility == D3D12_SHADER_VISIBILITY_VERTEX);
+    assert!(p[1].ShaderVisibility == D3D12_SHADER_VISIBILITY_PIXEL);
 }
 
 fn root_signature(

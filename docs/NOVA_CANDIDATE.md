@@ -168,3 +168,29 @@ Research references (GitHub repository and commit)
 * edwardteach247/ButterCream 6b5e360ac and neon-agi/tequila ae2e2cd8a
   were screened for pacing and unified-memory approaches. This build
   keeps queue timing and discrete Radeon memory semantics unchanged.
+
+## NOVA Next 02 — XeSS frame generation and AMD bindings
+
+Compare against 61cf1f6. Hold FSR Balanced, 4K, RT and XeSS 2x fixed.
+All three options below can be reverted separately in bin/nova.ps1.
+
+* LARP_NEXT_XEFG_TIME forwards the title's upscaler frame time in ms
+  instead of zero. This follows the field units in Intel XeSS SDK
+  3.0.2 xefg_swapchain.h and basic_sample_frame_generation. A positive
+  finite interval up to 250 ms is accepted. Other values use zero.
+* LARP_NEXT_XEFG_HISTORY requests a temporal reset on camera availability
+  or dimension changes and long frame deltas over 250 ms. Existing title
+  reset and re-enable signals always apply. Look for ghosting or extra
+  single-picture presents during transitions and fast pans.
+* LARP_NEXT_ROOTS places both graphics stages' constants ahead of root
+  descriptors on AMD (larpcity/larp 4f8d39687). Pipeline blob names
+  include serialized root signatures. Shader translation is unchanged.
+  FSR dispatch also uses fixed storage for its seven slots, following
+  larpcity/larp d5d83e63a, with the same state transitions.
+
+Use profile.cmd for diagnostics. The 5-second p95 and p99 bins measure
+intervals between completed host presents. They do not measure scanout,
+GPU execution time or generated-picture pacing. The timed-tag count
+checks whether the title supplied usable timing. Compare native FPS in
+a separate normal run. The overlay clears stale generation multipliers
+on single-picture presents. Intel still controls swap-chain pacing.

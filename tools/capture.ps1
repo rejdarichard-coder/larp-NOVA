@@ -6,6 +6,8 @@ $rows = @(Select-String -LiteralPath $LogPath -SimpleMatch -Pattern @(
     'the time submissions stood sent and not begun (LARP_CARD_TIMES)',
     'NOVA shader variant selected',
     'NOVA Next read reuse totals',
+    'NOVA XeFG host present intervals',
+    'XeSS frame generation:',
     'NOVA native 16-bit device support',
     'NOVA shader pair incomplete',
     'shader replacements: folder read'
@@ -20,7 +22,8 @@ $build = Join-Path $PSScriptRoot '..\NOVA-BUILD.txt'
 @(
     Get-Content -LiteralPath $build
     "DoF batch=$env:LARP_DOF_BATCH GI fast=$env:LARP_GI_FAST"
-    "Next reads=$env:LARP_NEXT_READS budget=$env:LARP_NEXT_BUDGET retire=$env:LARP_NEXT_RETIRE"
+    "XeFG timing=$env:LARP_NEXT_XEFG_TIME history=$env:LARP_NEXT_XEFG_HISTORY"
+    "Next roots=$env:LARP_NEXT_ROOTS reads=$env:LARP_NEXT_READS budget=$env:LARP_NEXT_BUDGET retire=$env:LARP_NEXT_RETIRE"
     "denoise=$env:LARP_NOVA_DENOISE triangle=$env:LARP_NOVA_TRIANGLE_RT half=$env:LARP_NOVA_FP16 arena=$env:LARP_NOVA_ARENA"
     "RNE=$env:LARP_NOVA_RNE copy=$env:LARP_NOVA_COPY_PLAN bins=$env:LARP_NOVA_SCRATCH_BINS trim=$env:LARP_NOVA_MIP_TRIM read=$env:LARP_NOVA_MIP_READ"
     $rows

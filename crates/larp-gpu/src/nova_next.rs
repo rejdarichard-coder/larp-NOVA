@@ -15,6 +15,11 @@ fn enabled(key: &str, flag: &'static OnceLock<bool>) -> bool {
     AMD.get() == Some(&true) && *flag.get_or_init(|| std::env::var(key).as_deref() == Ok("1"))
 }
 
+pub(crate) fn constants_first() -> bool {
+    static FLAG: OnceLock<bool> = OnceLock::new();
+    enabled("LARP_NEXT_ROOTS", &FLAG)
+}
+
 pub(crate) fn batch() -> bool {
     static FLAG: OnceLock<bool> = OnceLock::new();
     enabled("LARP_NEXT_RETIRE", &FLAG)
