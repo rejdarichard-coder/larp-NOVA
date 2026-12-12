@@ -269,3 +269,23 @@ the validated file allocation through pipeline creation. Disk format and
 digest checks are unchanged. COM blob checks follow larpcity/larp
 013de34b6. The translator cache distinguishes AMD even on programs
 outside the widening list. No automatic cache deletion is needed.
+
+## NOVA Next 06 — XeSS input transfers
+
+Compare with 1b81894. Keep FSR Balanced, 4K output, RT and 2x XeSS.
+Set either switch to '0' in bin/nova.ps1 and restart to isolate it.
+
+* LARP_NEXT_FG_REGION copies only the tagged rectangle for oversized,
+  single-sample, single-mip, single-slice textures of approved formats
+  while Intel presents with render-resolution vectors. The backing
+  allocation stays full size. Depth-stencil and unknown formats keep
+  full copies. The cumulative byte counter describes logical payload
+  excluded from copy commands, independent of physical memory traffic.
+  Zero indicates no eligible copies. Check moving edges and fast pans.
+* LARP_NEXT_FG_RESIDENCY asks Windows to prioritize just the committed
+  depth and vector copies. Inspired by eyyun, larpcity/larp 6308c71d9.
+  The hint can be ignored. Wine and unsupported devices keep defaults.
+  Compare frame-time spikes during streaming and watch VRAM usage.
+
+Input reuse now compares complete source descriptors, including samples,
+mip counts and array dimensions. No change to the XeSS lifetime contract.

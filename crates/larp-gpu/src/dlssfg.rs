@@ -467,8 +467,8 @@ pub(crate) struct Dispatched {
 struct InputCopies {
     depth: ID3D12Resource,
     vectors: ID3D12Resource,
-    /// Width, height and format of the title's two textures.
-    made_for: [(u64, u32, i32); 2],
+    // Include flags, samples, mips and array dimensions in reuse decisions.
+    made_for: [D3D12_RESOURCE_DESC; 2],
 }
 
 /// A frame's inputs, from its dispatch to its present.
@@ -561,11 +561,168 @@ pub(crate) fn texture(desc: &D3D12_RESOURCE_DESC, state: D3D12_RESOURCE_STATES) 
 
 /// Our copies for a depth and a motion vector texture of the title: the
 /// ones there are if they fit, else new ones.
+// Copy only the rectangle that XeFG tags at origin (0, 0). The backing
+// texture stays full size so a change in render size needs no allocation.
+static REGION_COPIES: AtomicU64 = AtomicU64::new(0);
+static REGION_BYTES: AtomicU64 = AtomicU64::new(0);
+
+pub(crate) fn region_stats() -> (u64, u64) {
+    (REGION_COPIES.load(Relaxed), REGION_BYTES.load(Relaxed))
+}
+
+fn region_saving(desc: &D3D12_RESOURCE_DESC, [w, h]: [u32; 2]) -> Option<u64> {
+    use windows::Win32::Graphics::Dxgi::Common::*;
+    if desc.Dimension != D3D12_RESOURCE_DIMENSION_TEXTURE2D
+        || desc.SampleDesc.Count != 1
+        || desc.MipLevels != 1
+        || desc.DepthOrArraySize != 1
+        || w == 0
+        || h == 0
+        || u64::from(w) > desc.Width
+        || h > desc.Height
+        || desc.Flags.contains(D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL)
+    {
+        return None;
+    }
+    let bpp = match desc.Format {
+        DXGI_FORMAT_R16_FLOAT | DXGI_FORMAT_R16_UNORM => 2,
+        DXGI_FORMAT_R32_FLOAT | DXGI_FORMAT_R16G16_FLOAT | DXGI_FORMAT_R16G16_SNORM => 4,
+        DXGI_FORMAT_R32G32_FLOAT => 8,
+        _ => return None,
+    };
+    let whole = desc.Width.checked_mul(u64::from(desc.Height))?;
+    let used = u64::from(w) * u64::from(h);
+    if whole == used {
+        return None;
+    }
+    (whole - used).checked_mul(bpp)
+}
+
+#[test]
+fn nova_xefg_copy_bounds() {
+    use windows::Win32::Graphics::Dxgi::Common::*;
+    let desc = D3D12_RESOURCE_DESC {
+        Dimension: D3D12_RESOURCE_DIMENSION_TEXTURE2D,
+        Width: 3840,
+        Height: 2160,
+        MipLevels: 1,
+        DepthOrArraySize: 1,
+        Format: DXGI_FORMAT_R16G16_FLOAT,
+        SampleDesc: DXGI_SAMPLE_DESC {
+            Count: 1,
+            Quality: 0,
+        },
+        ..Default::default()
+    };
+    let area = [2224, 1248];
+    assert_eq!(
+        region_saving(&desc, area),
+        Some((3840 * 2160 - 2224 * 1248) * 4)
+    );
+    for invalid in [[3840, 2160], [0, 1], [1, 0], [3841, 1], [1, 2161]] {
+        assert_eq!(region_saving(&desc, invalid), None);
+    }
+    for invalid in [
+        D3D12_RESOURCE_DESC {
+            Flags: D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL,
+            ..desc
+        },
+        D3D12_RESOURCE_DESC {
+            Format: DXGI_FORMAT_D32_FLOAT,
+            ..desc
+        },
+        D3D12_RESOURCE_DESC {
+            MipLevels: 2,
+            ..desc
+        },
+        D3D12_RESOURCE_DESC {
+            DepthOrArraySize: 2,
+            ..desc
+        },
+        D3D12_RESOURCE_DESC {
+            SampleDesc: DXGI_SAMPLE_DESC {
+                Count: 4,
+                Quality: 0,
+            },
+            ..desc
+        },
+    ] {
+        assert_eq!(region_saving(&invalid, area), None);
+    }
+}
+
+fn copy_input(
+    list: &HostList,
+    to: &ID3D12Resource,
+    from: &ID3D12Resource,
+    desc: &D3D12_RESOURCE_DESC,
+    active: Option<[u32; 2]>,
+) {
+    use windows::Win32::Graphics::Direct3D12::*;
+    if let Some(area) = active
+        && let Some(saved) = region_saving(desc, area)
+    {
+        let loc = |texture: &ID3D12Resource| D3D12_TEXTURE_COPY_LOCATION {
+            // SAFETY: the call borrows the resource and does not release it.
+            pResource: unsafe { std::mem::transmute_copy(texture) },
+            Type: D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX,
+            Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 {
+                SubresourceIndex: 0,
+            },
+        };
+        let rect = D3D12_BOX {
+            left: 0,
+            top: 0,
+            front: 0,
+            right: area[0],
+            bottom: area[1],
+            back: 1,
+        };
+        // SAFETY: single-plane, in bounds, matching resources in copy states.
+        unsafe {
+            list.list
+                .CopyTextureRegion(&loc(to), 0, 0, 0, &loc(from), Some(&rect))
+        };
+        REGION_COPIES.fetch_add(1, Relaxed);
+        REGION_BYTES.fetch_add(saved, Relaxed);
+    } else {
+        // SAFETY: original full-resource copy with the same transitions.
+        unsafe { list.list.CopyResource(to, from) };
+    }
+}
+
+// Inspired by eyyun, larpcity/larp 6308c71d9. Restrict the WDDM hint
+// to the two committed input copies. No change to other heap priorities.
+fn prioritize_inputs(depth: &ID3D12Resource, vectors: &ID3D12Resource) {
+    use windows::Win32::Graphics::Direct3D12::*;
+    static ON: OnceLock<bool> = OnceLock::new();
+    if !crate::nova_next::enabled("LARP_NEXT_FG_RESIDENCY", &ON)
+        || !crate::xefg::presents()
+        || crate::host::on_wine()
+    {
+        return;
+    }
+    let Some(host) = crate::host::host() else {
+        return;
+    };
+    let (Ok(device), Ok(d), Ok(v)) = (
+        host.device.cast::<ID3D12Device1>(),
+        depth.cast::<ID3D12Pageable>(),
+        vectors.cast::<ID3D12Pageable>(),
+    ) else {
+        return;
+    };
+    let resources = [Some(d), Some(v)];
+    let priorities = [D3D12_RESIDENCY_PRIORITY_HIGH; 2];
+    // SAFETY: two live committed textures with two matching priority hints.
+    let result = unsafe { device.SetResidencyPriority(2, resources.as_ptr(), priorities.as_ptr()) };
+    tracing::info!(accepted = result.is_ok(), "NOVA XeFG residency hint");
+}
 fn input_copies(depth: &ID3D12Resource, vectors: &ID3D12Resource) -> Option<Arc<InputCopies>> {
     let (depth_desc, depth_key) = describe(depth);
     let (vectors_desc, vectors_key) = describe(vectors);
     let mut slot = held(&COPIES);
-    if let Some(copies) = slot.as_ref().filter(|c| c.made_for == [depth_key, vectors_key]) {
+    if let Some(copies) = slot.as_ref().filter(|c| c.made_for == [depth_desc, vectors_desc]) {
         return Some(copies.clone());
     }
     // As the title's, less what only its own use needs: a copy is written
@@ -578,8 +735,9 @@ fn input_copies(depth: &ID3D12Resource, vectors: &ID3D12Resource) -> Option<Arc<
     let made = Arc::new(InputCopies {
         depth: texture(&like(depth_desc), INPUT_REST)?,
         vectors: texture(&like(vectors_desc), INPUT_REST)?,
-        made_for: [depth_key, vectors_key],
+        made_for: [depth_desc, vectors_desc],
     });
+    prioritize_inputs(&made.depth, &made.vectors);
     COPIES_MADE.fetch_add(1, Relaxed);
     tracing::debug!(
         depth = format_args!("{}x{} format {}", depth_key.0, depth_key.1, depth_key.2),
@@ -614,8 +772,11 @@ pub(crate) fn dispatched(list: &HostList, title_list: This, d: &Dispatched) {
             transition(&copies.depth, INPUT_REST, D3D12_RESOURCE_STATE_COPY_DEST),
             transition(&copies.vectors, INPUT_REST, D3D12_RESOURCE_STATE_COPY_DEST),
         ]);
-        list.list.CopyResource(&copies.depth, depth);
-        list.list.CopyResource(&copies.vectors, vectors);
+        static ON: OnceLock<bool> = OnceLock::new();
+        let active = (crate::xefg::presents() && generated_each() == 0 && !d.vectors_at_output
+            && crate::nova_next::enabled("LARP_NEXT_FG_REGION", &ON)).then_some(d.render);
+        copy_input(list, &copies.depth, depth, &copies.made_for[0], active);
+        copy_input(list, &copies.vectors, vectors, &copies.made_for[1], active);
         list.list.ResourceBarrier(&[
             transition(&copies.depth, D3D12_RESOURCE_STATE_COPY_DEST, INPUT_REST),
             transition(&copies.vectors, D3D12_RESOURCE_STATE_COPY_DEST, INPUT_REST),

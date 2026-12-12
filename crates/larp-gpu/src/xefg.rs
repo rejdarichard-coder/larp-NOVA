@@ -312,6 +312,8 @@ impl Meter {
         self.shown += u64::from(shown.max(1));
         let secs = now.duration_since(self.start).as_secs_f64();
         if secs >= 5.0 {
+            let (copies, bytes) = crate::dlssfg::region_stats();
+            tracing::info!(copies, bytes, "NOVA XeFG cumulative region copies and skipped payload bytes");
             tracing::info!(
                 "NOVA XeFG host present intervals (ms) p95 {} p99 {}, {} timed tags, {} history resets",
                 self.intervals.percentile(95), self.intervals.percentile(99), self.timed, self.resets,

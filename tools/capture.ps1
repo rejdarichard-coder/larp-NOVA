@@ -9,6 +9,8 @@ $rows = @(Select-String -LiteralPath $LogPath -SimpleMatch -Pattern @(
     'NOVA DXR prebuild cache',
     'NOVA root signature reuse total',
     'NOVA XeFG host present intervals',
+    'NOVA XeFG cumulative',
+    'NOVA XeFG residency hint',
     'XeSS frame generation:',
     'NOVA native 16-bit device support',
     'NOVA shader pair incomplete',
@@ -24,6 +26,7 @@ $build = Join-Path $PSScriptRoot '..\NOVA-BUILD.txt'
 @(
     Get-Content -LiteralPath $build
     "DoF batch=$env:LARP_DOF_BATCH GI fast=$env:LARP_GI_FAST"
+    "XeFG region=$env:LARP_NEXT_FG_REGION residency=$env:LARP_NEXT_FG_RESIDENCY"
     "XeFG timing=$env:LARP_NEXT_XEFG_TIME history=$env:LARP_NEXT_XEFG_HISTORY"
     "Root cache=$env:LARP_NEXT_ROOT_CACHE"
     "Lighting=$env:LARP_NEXT_LIGHTING makers=$env:LARP_NEXT_MAKERS"
