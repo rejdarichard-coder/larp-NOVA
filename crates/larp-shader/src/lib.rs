@@ -56,6 +56,7 @@ pub const SOURCE_FILES: &str = env!("LARP_SHADER_SOURCE_FILES");
 /// what a kept translation was made with.
 pub const SWITCHES: &[&str] = &[
     "LARP_BVH_FENCES",
+    "LARP_COMPACT_HALF",
     "LARP_DEFER_DISCARDS",
     "LARP_HEAP_FIRST_LANE",
     "LARP_HEAP_NONUNIFORM",
@@ -63,6 +64,7 @@ pub const SWITCHES: &[&str] = &[
     "LARP_LOOP_REPORT",
     "LARP_MESH_COUNTS",
     "LARP_MESH_EDGE_FLAGS",
+    "LARP_REFLECTION_RCP",
     "LARP_SHADER_LOOP_LIMIT",
     "LARP_SHADER_OPT",
 ];

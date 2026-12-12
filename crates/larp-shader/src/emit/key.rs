@@ -50,6 +50,7 @@ pub const REVISIONS: &[(&str, u32)] = &[
     // all other programs retain non-uniform handles (`lower::Lower::split_join`).
     ("amd_split_joins", 2),
     ("compact_half", 1),
+    ("reflection_rcp", 1),
 ];
 
 /// Whether this host takes the path of the revision named `name`; one not
@@ -66,6 +67,7 @@ fn takes(name: &str) -> bool {
         "mesh_edge_flags" => super::mesh_edge_flags(),
         "amd_split_joins" => lower::host_is_amd(),
         "compact_half" => super::compact_half_rounding(),
+        "reflection_rcp" => lower::reflection_rcp(),
         _ => true,
     }
 }
