@@ -289,3 +289,18 @@ Set either switch to '0' in bin/nova.ps1 and restart to isolate it.
 
 Input reuse now compares complete source descriptors, including samples,
 mip counts and array dimensions. No change to the XeSS lifetime contract.
+
+## NOVA Next 07 — command recording
+
+Compare to 5afec70. Set either control to '0' in bin/nova.ps1 and restart.
+
+* LARP_NEXT_PACK_LISTS aligns raw descriptor lists to four bytes within
+  scratch chunks. Other allocations retain their 256-byte alignment.
+  Adapted from ExzoTikStyle and Anon0ne, larpcity/larp 762f6076e (GPL).
+* LARP_NEXT_ROOT_DELTA submits the first through last changed dwords
+  in a single D3D12 root constant write. Unknown, invalidated or resized
+  arguments receive a full write. Graphics and compute keep separate state.
+
+Check texture selection, moving objects, menus and transitions between
+interiors and exteriors. A reduction in command payload does not establish
+an FPS gain. No shader translation changes are required by these switches.

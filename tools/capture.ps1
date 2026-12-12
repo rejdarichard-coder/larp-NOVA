@@ -28,6 +28,7 @@ $build = Join-Path $PSScriptRoot '..\NOVA-BUILD.txt'
     "DoF batch=$env:LARP_DOF_BATCH GI fast=$env:LARP_GI_FAST"
     "XeFG region=$env:LARP_NEXT_FG_REGION residency=$env:LARP_NEXT_FG_RESIDENCY"
     "XeFG timing=$env:LARP_NEXT_XEFG_TIME history=$env:LARP_NEXT_XEFG_HISTORY"
+    "List packing=$env:LARP_NEXT_PACK_LISTS root delta=$env:LARP_NEXT_ROOT_DELTA"
     "Root cache=$env:LARP_NEXT_ROOT_CACHE"
     "Lighting=$env:LARP_NEXT_LIGHTING makers=$env:LARP_NEXT_MAKERS"
     "Legacy product=$env:LARP_NEXT_LEGACY"
