@@ -56,6 +56,15 @@ jobs:
           cargo test --locked --release -p larp-gpu --lib keyed_by_revisions_only
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
+      - name: Verify texture addresses and padding in both modes
+        shell: pwsh
+        run: |
+          foreach ($mode in '1','0') {
+            $env:LARP_NEXT_TEXTURE_RUNS = $mode
+            cargo test --locked --release -p larp-formats --test nova_texture --test volume_depth_pitch
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+
       - name: Test rounding, optimizer and container keys
         shell: pwsh
         env:
@@ -65,6 +74,8 @@ jobs:
           LARP_NEXT_LEGACY: '1'
           LARP_NEXT_LIGHTING: '1'
           LARP_NEXT_MAKERS: '1'
+          LARP_NEXT_SNORM: '1'
+          LARP_NEXT_UNORM: '1'
           LARP_COMPACT_HALF: '1'
           LARP_REFLECTION_RCP: '1'
         run: |
@@ -73,7 +84,9 @@ jobs:
 
           $env:LARP_NEXT_EXTRACT = '0'
           $env:LARP_NEXT_INSERT = '0'
-          cargo test --locked --release -p larp-shader --lib nova_dynamic_vector_fields
+          $env:LARP_NEXT_SNORM = '0'
+          $env:LARP_NEXT_UNORM = '0'
+          cargo test --locked --release -p larp-shader --lib -- nova_dynamic_vector_fields nova_normalized_device_cases
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Verify diagnostic capture and normal launch defaults

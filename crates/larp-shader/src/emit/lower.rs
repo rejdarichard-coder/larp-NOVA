@@ -9296,6 +9296,22 @@ impl<'a> Lower<'a> {
             // `x * (2^n - 1)` back to the code (a material index in a vertex
             // colour's alpha). (VIctory da82e444, by cool_fox 9a6c829d6.)
             let x = match numeric {
+                Numeric::Unorm if (2..=16).contains(&w) && nova_norm(false) => {
+                    let f = self.s.m.cast(c, Cast::UiToFp, field, f32t);
+                    let q = self.nova_normalize(f, w);
+                    float(self, q)
+                }
+                Numeric::Snorm if (3..=17).contains(&w) && nova_norm(true) => {
+                    let value = signed(self);
+                    let f = self.s.m.cast(c, Cast::SiToFp, value, f32t);
+                    let q = self.nova_normalize(f, w - 1);
+                    // The most negative code is one below the symmetric range.
+                    let min = self.s.m.i32(0u32.wrapping_sub(1 << (w - 1)));
+                    let bottom = self.s.m.cmp(c, pred::EQ, value, min);
+                    let minus_one = self.s.m.f32((-1.0f32).to_bits());
+                    let q = self.s.m.select(c, bottom, minus_one, q);
+                    float(self, q)
+                }
                 Numeric::Unorm => {
                     let top = (1u64 << w) - 1;
                     let q = if w <= 16 {
@@ -9377,6 +9393,14 @@ impl<'a> Lower<'a> {
         }
         out.truncate(channels as usize);
         Ok(out)
+    }
+
+    fn nova_normalize(&mut self, f: V, width: u32) -> V {
+        let (hi, lo) = nova_reciprocal(width);
+        let hi = self.s.m.f32(hi.to_bits());
+        let lo = self.s.m.f32(lo.to_bits());
+        let correction = self.s.m.bin(self.cur, Bin::Mul, f, lo);
+        self.fmad(f, hi, correction)
     }
 
     /// The bits of the float nearest to `a / d`, `d = 2^w - 1`, for codes
@@ -15848,5 +15872,42 @@ mod rne_tests {
             }
         }
         assert_eq!(checked, 3 << 20);
+    }
+}
+
+// Adapted from Vezlin1, larpcity/larp fd9ea6beb (GPL-3.0), NOVA Next 12.
+// A width-bit integer multiplied by a (24-width)-bit significand fits
+// exactly in binary32. The residual supplies the missing low bits.
+fn nova_reciprocal(width: u32) -> (f32, f32) {
+    debug_assert!((2..=16).contains(&width));
+    let mask = (1u32 << width) - 1;
+    let reciprocal = 1.0 / f64::from(mask);
+    let hi = f32::from_bits((reciprocal as f32).to_bits() & !mask);
+    (hi, (reciprocal - f64::from(hi)) as f32)
+}
+
+pub(super) fn nova_norm(signed: bool) -> bool {
+    static SIGNED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    static UNSIGNED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    let (slot, name) = if signed {
+        (&SIGNED, "LARP_NEXT_SNORM")
+    } else {
+        (&UNSIGNED, "LARP_NEXT_UNORM")
+    };
+    host_is_amd() && *slot.get_or_init(|| std::env::var(name).as_deref() == Ok("1"))
+}
+
+#[test]
+fn nova_normalized_codes_fused_and_separate() {
+    for width in 2..=16 {
+        let (hi, lo) = nova_reciprocal(width);
+        let top = (1i32 << width) - 1;
+        for code in -top..=top {
+            let value = code as f32;
+            let want = (f64::from(code) / f64::from(top)) as f32;
+            let correction = value * lo;
+            assert_eq!((value * hi + correction).to_bits(), want.to_bits());
+            assert_eq!(value.mul_add(hi, correction).to_bits(), want.to_bits());
+        }
     }
 }

@@ -796,6 +796,18 @@ mod gpu {
     }
 
     #[test]
+    fn nova_normalized_device_cases() {
+        let was = lower::TEST_HOST_AMD.replace(Some(true));
+        for (signed, name) in [(false, "LARP_NEXT_UNORM"), (true, "LARP_NEXT_SNORM")] {
+            assert_eq!(lower::nova_norm(signed), std::env::var(name).as_deref() == Ok("1"));
+        }
+        normalized_buffer_formats_load_their_ends_exactly();
+        normalized_buffer_formats_load_correctly_rounded_quotients();
+        normalized_codes_truncate_back_to_themselves();
+        lower::TEST_HOST_AMD.set(was);
+    }
+
+    #[test]
     fn nova_legacy_material_codes_on_amd_path() {
         let was = lower::TEST_HOST_AMD.replace(Some(true));
         if std::env::var("LARP_NEXT_LEGACY").as_deref() == Ok("1") {

@@ -384,3 +384,23 @@ Adapted from larpcity/larp under GPL-3.0, with changes for NOVA on 2026-12-12
 * [ExzoTikStyle, translated ray starts](https://github.com/larpcity/larp/commit/67f33f49d)
 * [montesbelosent-cloud, replacement shaders](https://github.com/larpcity/larp/commit/35746f066)
 * [Logan, CPU fence waits](https://github.com/larpcity/larp/commit/88394f664)
+
+## Next 12 — normalized buffer loads and texture copies
+
+* LARP_NEXT_UNORM and LARP_NEXT_SNORM independently enable Radeon paths
+  for unsigned and signed normalized buffer components. Adapted from
+  [Vezlin1, larpcity/larp fd9ea6beb](https://github.com/larpcity/larp/commit/fd9ea6beb)
+  under GPL-3.0 on 2026-12-12. One multiply and one multiply-add follow
+  the integer conversion. The most negative signed code maps to -1.
+  Both options are translation keys. Check vertex colours, material
+  selection and gradients after separately warming each build.
+* LARP_NEXT_TEXTURE_RUNS builds the copy pattern of one block and repeats
+  it across wide rows. Partial final runs are clipped to the active bytes.
+  Mip tails retain the existing address calculation. Contiguous linear
+  planes use a single copy per slice, preserving the gap between slices.
+  Both tile and detile have independent per-element address reference tests.
+
+The launcher enables all three. Set any one to '0' in bin/nova.ps1 and
+restart to restore that path individually. No reduction in render resolution,
+crowd or traffic settings, texture detail or ray count is requested.
+Hardware timing and image comparisons remain outstanding.

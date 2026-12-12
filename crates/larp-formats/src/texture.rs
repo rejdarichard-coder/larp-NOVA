@@ -685,6 +685,8 @@ impl Layout {
         if tiled_len < self.bytes_from(mip) as usize || linear_len < need {
             return Err(Error::TooSmall);
         }
+        static REPEAT: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        let repeat = *REPEAT.get_or_init(|| std::env::var("LARP_NEXT_TEXTURE_RUNS").as_deref() == Ok("1"));
         let linear = self.desc.swizzle == Swizzle::LINEAR;
         // The row and depth contribute one common base to every column, so
         // the same contiguous runs repeat on every row, including mip tails.
@@ -692,7 +694,14 @@ impl Layout {
         if !linear {
             let mut first_linear = 0;
             let mut first_tiled = self.column(m, 0) as usize;
-            for x in 1..m.width {
+            // The column pattern repeats at each block boundary. Mip tails
+            // may start inside a block, so keep their original walk.
+            let span = if repeat && m.tail.is_none() {
+                self.block[0].min(m.width)
+            } else {
+                m.width
+            };
+            for x in 1..span {
                 let offset = self.column(m, x) as usize;
                 let at = x as usize * n;
                 if offset != first_tiled + (at - first_linear) {
@@ -701,7 +710,23 @@ impl Layout {
                     first_linear = at;
                 }
             }
-            runs.push((first_tiled, first_linear, bytes - first_linear));
+            let stride = span as usize * n;
+            runs.push((first_tiled, first_linear, stride - first_linear));
+            if span < m.width {
+                let count = runs.len();
+                runs.reserve(count * (m.width / span - 1) as usize);
+                for block in 1..m.width.div_ceil(span) as usize {
+                    let base = block * self.alignment as usize;
+                    let start = block * stride;
+                    for i in 0..count {
+                        let (offset, at, length) = runs[i];
+                        if start + at >= bytes {
+                            break;
+                        }
+                        runs.push((base + offset, start + at, length.min(bytes - start - at)));
+                    }
+                }
+            }
         }
         // A mip can end partway through the last run. Check the other runs
         // once so each row can copy them as fixed-size chunks.
@@ -713,6 +738,10 @@ impl Layout {
         for z in 0..depth {
             let (s, inner) = self.split(first + z);
             let base = u64::from(s) * self.slice_size + m.offset;
+            if repeat && linear && m.pitch == m.width && row_pitch == bytes {
+                copy_run::<DETILE>(src, dst, base as usize, z as usize * depth_pitch, slice_len);
+                continue;
+            }
             for y in 0..m.height {
                 let linear_row = z as usize * depth_pitch + y as usize * row_pitch;
                 if linear {
