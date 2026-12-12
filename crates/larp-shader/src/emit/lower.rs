@@ -1030,7 +1030,12 @@ pub(super) fn branches_around_of(
     needs: &[usize],
 ) -> Option<Vec<usize>> {
     if super::by_hash::current_lowering().alike {
-        return super::alike::find(p, st, &res.waterfall.reads)?.branches_around(st, needs);
+        let analysis = super::alike::find(p, st, &res.waterfall.reads)?;
+        return if nova_makers() {
+            analysis.branches_around(p, st, needs)
+        } else {
+            analysis.original_branches(st, needs)
+        };
     }
     branches_around(st, needs)
 }
@@ -15701,6 +15706,16 @@ mod rcp_tests {
         let r = rounded(a) + 1;
         assert_eq!(rcp_rounded_bits(a.to_bits(), r), r, "1/{a:e}, one off");
     }
+}
+
+pub(super) fn nova_makers() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    host_is_amd() && *ON.get_or_init(|| std::env::var("LARP_NEXT_MAKERS").as_deref() == Ok("1"))
+}
+
+pub(super) fn nova_lighting() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    host_is_amd() && *ON.get_or_init(|| std::env::var("LARP_NEXT_LIGHTING").as_deref() == Ok("1"))
 }
 
 pub(super) fn nova_legacy() -> bool {

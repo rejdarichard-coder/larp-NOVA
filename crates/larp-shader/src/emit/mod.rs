@@ -496,7 +496,7 @@ pub fn host_is_amd_now() -> bool {
 }
 
 /// Per-program cache material, sharing one parse and one container hash.
-/// Bit 0 selects learned pixel workarounds, bit 1 AMD descriptor widening.
+/// Bit 0 selects learned pixel workarounds, bit 1 AMD descriptor widening, bit 2 AMD host.
 pub fn cache_rules(container: &[u8]) -> ([u8; 32], u8) {
     let (rules, hash) = by_hash::rules_and_hash(container);
     let Some(h) = hash.filter(|_| lower::host_is_amd()) else {
@@ -505,7 +505,9 @@ pub fn cache_rules(container: &[u8]) -> ([u8; 32], u8) {
     let learned = *no_live_quads() == NoLiveQuads::ByHost
         && learned(h)
         && DEFAULT_NO_LIVE_QUADS.binary_search(&h).is_err();
-    (rules, u8::from(learned) | (u8::from(lower::amd_widens(h)) << 1))
+    // Distinguish AMD even for hashes outside the widening list when
+    // identical launcher settings and a disk cache move across adapters.
+    (rules, 4 | u8::from(learned) | (u8::from(lower::amd_widens(h)) << 1))
 }
 
 #[test]

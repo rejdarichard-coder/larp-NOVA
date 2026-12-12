@@ -258,7 +258,25 @@ pub(super) fn idle_lds_reads(c: &Container) -> bool {
     idle_lds_reads_of(hash(c))
 }
 
+// New lighting rules from aptenstudio, larpcity/larp 3782be1c2.
+// The lookup and per-program cache digest use these same gates.
+const NOVA_WHOLE: &[u64] = &[
+    0xbc76c37f9fa3672b,
+    0x12b0005a30bc18a9,
+    0x40bc5fd052acfdf4,
+    0xf8f712930c606707,
+    0x294e7cdd91ebd1f1,
+    0xb2711644ca5566cc,
+    0x0903802745985664,
+    0xa893b565f10994b2,
+    0x55d2bce91ec9abcc,
+];
+const NOVA_IDLE: &[u64] = &[0xbc76c37f9fa3672b, 0x12b0005a30bc18a9, 0x5dc3b25986622949, 0x6f225b641c5b0708];
+
 fn idle_lds_reads_of(h: u64) -> bool {
+    if NOVA_IDLE.contains(&h) && !super::lower::nova_lighting() {
+        return false;
+    }
     IDLE_LDS_READS.contains(&h)
 }
 
@@ -438,6 +456,9 @@ pub(super) fn rule(c: &Container) -> Option<Rule> {
 }
 
 fn rule_of(h: u64) -> Option<Rule> {
+    if NOVA_WHOLE.contains(&h) && !super::lower::nova_lighting() {
+        return None;
+    }
     WHOLE.iter().find(|e| e.0 == h).map(|e| e.1)
 }
 
@@ -590,4 +611,61 @@ impl Feed {
             each(self, item);
         }
     }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Each program once per table: of a hash [`TABLE`], [`WHOLE`] or [`OWN_BARRIERS`] names
+    /// twice only the first entry would be read, and a list that names one twice holds a copy
+    /// meant for another program. ([`CODE`] may hold several stretches of one program's code.)
+    /// The tables are grouped by program family, not sorted; lookups and [`rules_for`] do not
+    /// depend on the order.
+    #[test]
+    fn tables_name_each_program_once() {
+        let tables: [(&str, Vec<u64>); 12] = [
+            ("TABLE", TABLE.iter().map(|e| e.0).collect()),
+            ("WHOLE", WHOLE.iter().map(|e| e.0).collect()),
+            ("OWN_BARRIERS", OWN_BARRIERS.iter().map(|e| e.0).collect()),
+            ("IDLE_LDS_READS", IDLE_LDS_READS.to_vec()),
+            ("ALIKE", ALIKE.to_vec()),
+            ("HALF_WAVE_LDS", HALF_WAVE_LDS.to_vec()),
+            ("BATCHED_LANE_READS", BATCHED_LANE_READS.to_vec()),
+            ("COUNTED_VIEWS", COUNTED_VIEWS.to_vec()),
+            ("CHOSEN_SAMPLERS", CHOSEN_SAMPLERS.to_vec()),
+            ("ORDERED_VIEWS", ORDERED_VIEWS.to_vec()),
+            ("EXCHANGED_ADDS", EXCHANGED_ADDS.to_vec()),
+            ("STRIPPED_GONE", STRIPPED_GONE.to_vec()),
+        ];
+        for (name, table) in tables {
+            let mut seen = std::collections::HashSet::new();
+            let twice: Vec<String> = table
+                .iter()
+                .filter(|&&h| !seen.insert(h))
+                .map(|h| format!("{h:016x}"))
+                .collect();
+            assert!(twice.is_empty(), "{name} names {twice:?} more than once");
+        }
+    }
+}
+
+#[test]
+fn nova_lighting_rules_are_adapter_scoped() {
+    let was = super::lower::TEST_HOST_AMD.replace(Some(false));
+    for &h in NOVA_WHOLE {
+        assert!(rule_of(h).is_none());
+    }
+    for &h in NOVA_IDLE {
+        assert!(!idle_lds_reads_of(h));
+    }
+    super::lower::TEST_HOST_AMD.set(Some(true));
+    let enabled = std::env::var("LARP_NEXT_LIGHTING").as_deref() == Ok("1");
+    for &h in NOVA_WHOLE {
+        assert_eq!(rule_of(h).is_some(), enabled);
+    }
+    for &h in NOVA_IDLE {
+        assert_eq!(idle_lds_reads_of(h), enabled);
+    }
+    super::lower::TEST_HOST_AMD.set(was);
 }

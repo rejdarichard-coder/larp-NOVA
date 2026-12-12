@@ -752,14 +752,18 @@ impl HostPipeline {
                 return None;
             }
         };
+        // Use the same immutable translations for hashing and the driver.
+        // Preserve a null bytecode pointer for an absent stage.
+        let bytes = |i: usize| stages.get(i)
+            .and_then(|&(shader, _, quad)| translation(shader, quad))
+            .map(|t| t.host.dxil.as_slice()).unwrap_or_default();
         let code = |i: usize| {
-            stages.get(i).and_then(|&(s, _, quad)| translation(s, quad)).map_or(
-                D3D12_SHADER_BYTECODE::default(),
-                |t| D3D12_SHADER_BYTECODE {
-                    pShaderBytecode: t.host.dxil.as_ptr().cast(),
-                    BytecodeLength: t.host.dxil.len(),
-                },
-            )
+            let data = bytes(i);
+            if data.is_empty() {
+                D3D12_SHADER_BYTECODE::default()
+            } else {
+                D3D12_SHADER_BYTECODE { pShaderBytecode: data.as_ptr().cast(), BytecodeLength: data.len() }
+            }
         };
         if compute.is_some() {
             let desc = D3D12_COMPUTE_PIPELINE_STATE_DESC {
@@ -768,7 +772,7 @@ impl HostPipeline {
                 CS: code(0),
                 ..Default::default()
             };
-            let name = super::blobs::name("compute", &root_blob, &[&code_bytes(&code(0))], "");
+            let name = super::blobs::name("compute", &root_blob, &[bytes(0)], "");
             // Before the host compiles it: a crash in the driver's compiler
             // leaves this line without the "made" line after it.
             tracing::trace!(?shaders, "host pipeline: creating");
@@ -835,7 +839,7 @@ impl HostPipeline {
             let name = super::blobs::name(
                 "mesh triangles",
                 &root_blob,
-                &[&code_bytes(&code(0)), &code_bytes(&code(1))],
+                &[bytes(0), bytes(1)],
                 &state,
             );
             // Before the host compiles it: a crash in the driver's compiler
@@ -922,13 +926,13 @@ impl HostPipeline {
             Some(gs) => super::blobs::name(
                 "graphics rectangles",
                 &root_blob,
-                &[&code_bytes(&code(0)), &code_bytes(&code(1)), &gs[..]],
+                &[bytes(0), bytes(1), &gs[..]],
                 &state,
             ),
             None => super::blobs::name(
                 "graphics",
                 &root_blob,
-                &[&code_bytes(&code(0)), &code_bytes(&code(1))],
+                &[bytes(0), bytes(1)],
                 &state,
             ),
         };
@@ -1235,15 +1239,6 @@ fn mesh_pipeline(
     }
 }
 
-/// The bytes of shader code (none for an absent stage).
-fn code_bytes(code: &D3D12_SHADER_BYTECODE) -> Vec<u8> {
-    if code.pShaderBytecode.is_null() {
-        return Vec::new();
-    }
-    // SAFETY: a translation's own bytes, alive while its shader is.
-    unsafe { std::slice::from_raw_parts(code.pShaderBytecode.cast::<u8>(), code.BytecodeLength) }.to_vec()
-}
-
 // AMD root layout inspired by larpcity/larp 4f8d39687 (GPL).
 // Record indices at insertion. Later view/table indices are assigned
 // against this same array, including any preceding stage constants.
@@ -1282,12 +1277,53 @@ fn nova_constants_skip_empty_stages_and_preserve_visibility() {
     assert!(p[1].ShaderVisibility == D3D12_SHADER_VISIBILITY_PIXEL);
 }
 
+// The process owns one host device. Keep its root signatures alive for
+// repeated pipeline layouts, matching every serialized byte (samplers,
+// visibility, ranges and flags included). Never wait behind another
+// compiler and never hold the map lock during CreateRootSignature.
+type RootMap = std::collections::HashMap<Arc<[u8]>, ID3D12RootSignature>;
+static ROOT_HITS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+pub(super) fn root_hits() -> u64 {
+    ROOT_HITS.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+fn shared_root(device: &ID3D12Device, bytes: &[u8]) -> windows::core::Result<(ID3D12RootSignature, Arc<[u8]>)> {
+    use std::sync::{Mutex, OnceLock};
+    static ROOTS: OnceLock<(usize, Mutex<RootMap>)> = OnceLock::new();
+    static ON: OnceLock<bool> = OnceLock::new();
+    let cache = if bytes.len() <= 4096 && crate::nova_next::enabled("LARP_NEXT_ROOT_CACHE", &ON) {
+        let id = windows::core::Interface::as_raw(device) as usize;
+        let (owner, map) = ROOTS.get_or_init(|| (id, Mutex::new(RootMap::new())));
+        (*owner == id).then_some(map)
+    } else {
+        None
+    };
+    if let Some(map) = cache
+        && let Ok(roots) = map.try_lock()
+        && let Some((key, root)) = roots.get_key_value(bytes)
+    {
+        ROOT_HITS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        return Ok((root.clone(), key.clone()));
+    }
+    // SAFETY: bytes are the D3D12 serializer's complete output.
+    let root: ID3D12RootSignature = unsafe { device.CreateRootSignature(0, bytes)? };
+    let key: Arc<[u8]> = Arc::from(bytes);
+    if let Some(map) = cache
+        && let Ok(mut roots) = map.try_lock()
+        && roots.len() < 256
+    {
+        roots.entry(key.clone()).or_insert_with(|| root.clone());
+    }
+    Ok((root, key))
+}
+
 fn root_signature(
     device: &ID3D12Device,
     params: &[D3D12_ROOT_PARAMETER1],
     samplers: &[D3D12_STATIC_SAMPLER_DESC],
     compute: bool,
-) -> windows::core::Result<(ID3D12RootSignature, Vec<u8>)> {
+) -> windows::core::Result<(ID3D12RootSignature, Arc<[u8]>)> {
     let input = if compute {
         D3D12_ROOT_SIGNATURE_FLAG_NONE
     } else {
@@ -1314,17 +1350,16 @@ fn root_signature(
         let mut error: Option<ID3DBlob> = None;
         if let Err(e) = D3D12SerializeVersionedRootSignature(&desc, &mut blob, Some(&mut error)) {
             if let Some(error) = error {
-                let text = std::slice::from_raw_parts(
-                    error.GetBufferPointer().cast::<u8>(),
-                    error.GetBufferSize(),
-                );
+                let text = super::blobs::blob_bytes(&error);
                 tracing::warn!("host root signature: not serialized: {}", String::from_utf8_lossy(text));
             }
             return Err(e);
         }
         let blob = blob.ok_or_else(windows::core::Error::empty)?;
-        let bytes =
-            std::slice::from_raw_parts(blob.GetBufferPointer().cast::<u8>(), blob.GetBufferSize());
-        Ok((device.CreateRootSignature(0, bytes)?, bytes.to_vec()))
+        let bytes = super::blobs::blob_bytes(&blob);
+        if bytes.is_empty() {
+            return Err(windows::core::Error::empty());
+        }
+        shared_root(device, bytes)
     }
 }

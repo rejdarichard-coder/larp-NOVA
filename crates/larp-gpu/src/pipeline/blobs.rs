@@ -66,7 +66,7 @@ pub(crate) fn dir() -> Option<&'static PathBuf> {
 /// the process, which the host takes no other run's pipelines with
 /// (`crate::pix`), and under vkd3d-proton one for each host the blobs are
 /// made for ([`vkd3d_host`]).
-fn entries() -> Option<PathBuf> {
+fn entries() -> Option<&'static Path> {
     static ENTRIES: OnceLock<PathBuf> = OnceLock::new();
     let dir = DIR.get()?;
     Some(
@@ -80,7 +80,7 @@ fn entries() -> Option<PathBuf> {
                     dir.join("blobs")
                 }
             })
-            .clone(),
+            .as_path(),
     )
 }
 
@@ -115,7 +115,7 @@ fn vkd3d_host() -> Option<&'static str> {
         let header = unsafe { pso.GetCachedBlob() }.ok().and_then(|blob| {
             // SAFETY: the blob's own bytes, alive until it is released.
             let bytes =
-                unsafe { std::slice::from_raw_parts(blob.GetBufferPointer().cast::<u8>(), blob.GetBufferSize()) };
+                unsafe { blob_bytes(&blob) };
             // Version, vendor, device (12 bytes), a checksum of the
             // contents (4), then build, interface key and UUID (32).
             (bytes.len() >= 48).then(|| [&bytes[..12], &bytes[16..48]].concat())
@@ -540,13 +540,70 @@ fn on_disk(name: &str) -> bool {
     if QUEUED.lock().unwrap_or_else(|e| e.into_inner()).as_ref().is_some_and(|q| q.contains_key(name)) {
         return true;
     }
-    entries().is_some_and(|dir| std::fs::metadata(path_of(&dir, name)).is_ok_and(|m| m.len() > HEADER as u64))
+    entries().is_some_and(|dir| std::fs::metadata(path_of(dir, name)).is_ok_and(|m| m.len() > HEADER as u64))
+}
+
+// Following larpcity/larp 013de34b6. Never construct a Rust slice for
+// a null address or an invalid length, even for a zero-length COM blob.
+// SAFETY: caller keeps the owner's buffer live and immutable during use.
+pub(super) unsafe fn blob_bytes(blob: &windows::Win32::Graphics::Direct3D::ID3DBlob) -> &[u8] {
+    let ptr = unsafe { blob.GetBufferPointer() }.cast::<u8>();
+    let len = unsafe { blob.GetBufferSize() };
+    if ptr.is_null() || len == 0 || len > isize::MAX as usize {
+        return &[];
+    }
+    unsafe { std::slice::from_raw_parts(ptr, len) }
+}
+
+// Queued writes share their Arc. Disk reads retain their original
+// allocation, including the header, until the driver call returns.
+enum Payload {
+    Queued(Arc<[u8]>),
+    Disk(Vec<u8>),
+}
+
+impl Payload {
+    fn bytes(&self) -> &[u8] {
+        match self {
+            Self::Queued(data) => data,
+            Self::Disk(file) => &file[HEADER..],
+        }
+    }
+}
+
+fn verified(file: Vec<u8>) -> Found {
+    if file.len() <= HEADER || file[..8] != TAG[..]
+        || file[8..16] != ((file.len() - HEADER) as u64).to_le_bytes()
+        || file[16..HEADER] != blake3::hash(&file[HEADER..]).as_bytes()[..16]
+    {
+        return Found::Damaged;
+    }
+    Found::Blob(Payload::Disk(file))
+}
+
+#[test]
+fn nova_disk_blob_validates_in_place() {
+    let data = b"cached driver binary";
+    let file = [header(data).as_slice(), data].concat();
+    let ptr = file[HEADER..].as_ptr();
+    let Found::Blob(blob) = verified(file) else { panic!("valid blob rejected") };
+    assert_eq!(blob.bytes().as_ptr(), ptr);
+    assert_eq!(blob.bytes(), data);
+    assert_eq!(Payload::Queued(Arc::from(&data[..])).bytes(), data);
+    let file = [header(data).as_slice(), data].concat();
+    for i in 0..file.len() {
+        let mut corrupt = file.clone();
+        corrupt[i] ^= 1;
+        assert!(matches!(verified(corrupt), Found::Damaged));
+        assert!(matches!(verified(file[..i].to_vec()), Found::Damaged));
+    }
+    assert!(matches!(verified(header(&[]).to_vec()), Found::Damaged));
 }
 
 /// What [`read`] found for a pipeline.
 enum Found {
     /// The host's blob.
-    Blob(Arc<[u8]>),
+    Blob(Payload),
     /// No entry.
     Absent,
     /// An entry that is short, of another tag or whose hash does not match.
@@ -556,22 +613,16 @@ enum Found {
 /// The entry named `name`: still in the writer's queue, or on disk.
 fn read(name: &str) -> Found {
     if let Some(blob) = QUEUED.lock().unwrap_or_else(|e| e.into_inner()).as_ref().and_then(|q| q.get(name)) {
-        return Found::Blob(blob.clone());
+        return Found::Blob(Payload::Queued(blob.clone()));
     }
     let Some(dir) = entries() else { return Found::Absent };
     let _zone = larp_tracy::zone!("pipeline blob: read");
     let began = Instant::now();
-    let bytes = std::fs::read(path_of(&dir, name));
+    let bytes = std::fs::read(path_of(dir, name));
     let found = match bytes {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Found::Absent,
         Err(_) => Found::Damaged,
-        Ok(bytes) => {
-            let whole = bytes.len() >= HEADER
-                && &bytes[..8] == TAG
-                && u64::from_le_bytes(bytes[8..16].try_into().unwrap_or_default()) == (bytes.len() - HEADER) as u64
-                && bytes[16..HEADER] == blake3::hash(&bytes[HEADER..]).as_bytes()[..16];
-            if whole { Found::Blob(Arc::from(&bytes[HEADER..])) } else { Found::Damaged }
-        }
+        Ok(bytes) => verified(bytes),
     };
     COUNTS.read.add(began.elapsed());
     found
@@ -676,11 +727,12 @@ pub(crate) fn pipeline(
     let kind = KINDS.iter().position(|&k| k == kind).unwrap_or(KINDS.len() - 1);
     let began = Instant::now();
     let (found, replace) = match read(name) {
-        Found::Blob(blob) => {
+        Found::Blob(owner) => {
+            let blob = owner.bytes();
             let created = Instant::now();
             let made = {
                 let _call = call("load", name);
-                invoke_create(name, kind_name, "load", || create(Some(&blob)))
+                invoke_create(name, kind_name, "load", || create(Some(blob)))
             };
             match made {
                 Ok(pso) => {
@@ -746,7 +798,7 @@ pub(crate) fn pipeline(
     // SAFETY: a live pipeline; the blob is copied out before it is let go.
     let blob = unsafe { pso.GetCachedBlob() }.map(|blob| {
         // SAFETY: the blob's own bytes, alive until it is released.
-        let bytes = unsafe { std::slice::from_raw_parts(blob.GetBufferPointer().cast::<u8>(), blob.GetBufferSize()) };
+        let bytes = unsafe { blob_bytes(&blob) };
         Arc::<[u8]>::from(bytes)
     });
     drop(getting);
@@ -838,7 +890,7 @@ fn send(job: Job) -> bool {
 fn write(name: &str, blob: &[u8], replace: bool) {
     let Some(dir) = entries() else { return };
     let _zone = larp_tracy::zone!("pipeline blob: write");
-    let path = path_of(&dir, name);
+    let path = path_of(dir, name);
     if !replace && path.is_file() {
         return;
     }
@@ -902,6 +954,7 @@ pub(crate) fn end() {
 /// The counts' line, said `at` a save of the list, the end, or the
 /// diagnostics report.
 fn say(at: &str) {
+    tracing::info!(hits = super::host::root_hits(), "NOVA root signature reuse total");
     let refused = {
         let refused = REFUSED.lock().unwrap_or_else(|e| e.into_inner());
         let n: u64 = refused.values().sum();

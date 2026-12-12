@@ -240,3 +240,32 @@ float cannot generate negative zero or infinity. Unknown operands keep
 their guards. Literal subnormals are conservative under either FTZ mode.
 Test moving highlights, materials, vegetation and dark gradients.
 Check the normal run for new shader compilation spikes after warm-up.
+
+## NOVA Next 05 — lighting translation and pipeline creation
+
+Compare against d6fee80 with RT, XeSS 2x and 4K FSR Balanced unchanged.
+Run the same night street twice before comparing. Check wet surfaces,
+local shadows, moving vehicles and indirect light on walls for rectangular
+patches. Compare cold pipeline compilation separately from warm travel.
+This translator uses the source-digest fallback until a matching corpus
+manifest is available. Expect cache misses on the first launch.
+
+Three independent settings in bin/nova.ps1 accept '0' after restart.
+
+* LARP_NEXT_LIGHTING enables nine AMD translation rules for 64-lane
+  shader groups on 32-lane paths and four inactive-lane shared-memory
+  rules. A shader already running directly on 64 lanes may see no change.
+* LARP_NEXT_MAKERS traces scalar branch decisions to the instructions
+  producing them when computing which lanes must execute together.
+  Adapted from aptenstudio, larpcity/larp 3782be1c2 (GPL), including
+  the by-hash tables and analysis tests. Both flags affect cache keys.
+* LARP_NEXT_ROOT_CACHE shares identical serialized D3D12 root signatures
+  on the AMD host device. At most 256 layouts of at most 4 KiB each are
+  retained plus driver objects. Lock contention falls back to creation.
+  The log line "NOVA root signature reuse total" counts hits.
+
+Pipeline hashing now borrows the translated DXIL. Driver cache hits keep
+the validated file allocation through pipeline creation. Disk format and
+digest checks are unchanged. COM blob checks follow larpcity/larp
+013de34b6. The translator cache distinguishes AMD even on programs
+outside the widening list. No automatic cache deletion is needed.
