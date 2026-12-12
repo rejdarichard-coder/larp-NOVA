@@ -49,8 +49,19 @@ jobs:
           cargo test --locked --release -p larp-gpu --lib texture_heap_block_size_defaults_and_clamps_to_supported_range
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-      - name: Test compact half rounding
-        run: cargo test --locked --release -p larp-shader --lib compact_half_matches_guard_and_sticky_bits
+          cargo test --locked --release -p larp-gpu --lib nova_scratch_growth
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --locked --release -p larp-gpu --lib keyed_by_revisions_only
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Test rounding, optimizer and container keys
+        shell: pwsh
+        env:
+          LARP_COMPACT_HALF: '1'
+          LARP_REFLECTION_RCP: '1'
+        run: |
+          cargo test --locked --release -p larp-shader --lib -- compact_half_matches rcp_tests nova_
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Assemble and verify Windows candidate
         shell: pwsh
