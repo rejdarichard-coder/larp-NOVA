@@ -1237,3 +1237,165 @@ fn nova_reuse_respects_stores_and_dominance() {
     assert_eq!(m.blocks[join].body.len(), 3);
     assert!(!m.merge(REUSE | LOADS));
 }
+// ReVictory-RDNA3 (9a7d042ea) inspired the target. A finite operand
+// alone cannot justify dropping the other zero test: -0 * 1 is -0,
+// whereas a legacy multiply must produce +0. Prove each fact separately.
+#[derive(Clone, Copy, Default)]
+struct ProductFacts {
+    zero: bool,
+    nonzero: bool,
+    // Only +0 and positive finite normals. Exclude denormals so this
+    // works with either preserving or flushing FP32 comparisons.
+    unsigned: bool,
+}
+
+impl ProductFacts {
+    fn literal(bits: u32) -> Self {
+        let mag = bits & 0x7fff_ffff;
+        Self {
+            zero: mag == 0,
+            nonzero: mag >= 0x0080_0000,
+            unsigned: bits == 0 || (0x0080_0000..0x7f80_0000).contains(&bits),
+        }
+    }
+
+    fn common(self, other: Self) -> Self {
+        Self {
+            zero: self.zero && other.zero,
+            nonzero: self.nonzero && other.nonzero,
+            unsigned: self.unsigned && other.unsigned,
+        }
+    }
+}
+
+impl Module {
+    fn product_facts(&self, v: V, depth: u8) -> ProductFacts {
+        if depth == 0 {
+            return ProductFacts::default();
+        }
+        match v {
+            V::Const(i) => {
+                if let Const::Float(bits) = self.consts[i as usize].1 {
+                    return ProductFacts::literal(bits);
+                }
+            }
+            V::Inst(i) => match self.insts[i as usize].op {
+                Op::Cast(Cast::Bitcast, x) => {
+                    if let Some((32, bits)) = self.int_k(x) {
+                        return ProductFacts::literal(bits as u32);
+                    }
+                    if let V::Inst(j) = x
+                        && let Op::Cast(Cast::Bitcast, original) = self.insts[j as usize].op
+                        && self.type_of(original) == self.type_of(v)
+                    {
+                        return self.product_facts(original, depth - 1);
+                    }
+                }
+                Op::Cast(Cast::UiToFp, x)
+                    if self.int_bits(self.type_of(x)).is_some_and(|w| w <= 32) =>
+                {
+                    return ProductFacts {
+                        unsigned: true,
+                        ..Default::default()
+                    };
+                }
+                Op::Select(_, t, f) => {
+                    return self
+                        .product_facts(t, depth - 1)
+                        .common(self.product_facts(f, depth - 1));
+                }
+                _ => {}
+            },
+            _ => {}
+        }
+        ProductFacts::default()
+    }
+
+    pub(crate) fn nova_legacy_product(&mut self, block: usize, a: V, b: V) -> V {
+        let x = self.product_facts(a, 4);
+        let y = self.product_facts(b, 4);
+        let zero = self.f32(0);
+        if x.zero || y.zero {
+            return zero;
+        }
+        let product = self.bin(block, Bin::Mul, a, b);
+        if (x.unsigned && y.unsigned) || (x.nonzero && y.nonzero) {
+            return product;
+        }
+        let guard = if x.nonzero {
+            self.cmp(block, pred::OEQ, b, zero)
+        } else if y.nonzero {
+            self.cmp(block, pred::OEQ, a, zero)
+        } else {
+            let az = self.cmp(block, pred::OEQ, a, zero);
+            let bz = self.cmp(block, pred::OEQ, b, zero);
+            self.bin(block, Bin::Or, az, bz)
+        };
+        self.select(block, guard, zero, product)
+    }
+}
+
+#[test]
+fn nova_legacy_product_instruction_counts() {
+    let mut m = Module::default();
+    let block = m.new_block();
+    let ty = m.float();
+    let i = m.i32(0x43800000);
+    let factor = m.cast(block, Cast::Bitcast, i, ty);
+    let u = m.cast(block, Cast::UiToFp, i, ty);
+    let x = m.undef(ty);
+    let neg_zero = m.f32(0x80000000);
+    let tiny = m.f32(1);
+    let qnan = m.f32(0x7fc0_1234);
+    let cond = m.bool(false);
+    let either = m.select(block, cond, factor, u);
+    for (a, b, want) in [
+        (x, x, 5),
+        (factor, x, 3),
+        (x, factor, 3),
+        (tiny, x, 5),
+        (neg_zero, qnan, 0),
+        (u, factor, 1),
+        (either, u, 1),
+        (qnan, u, 3),
+    ] {
+        let before = m.insts.len();
+        m.nova_legacy_product(block, a, b);
+        assert_eq!(m.insts.len() - before, want);
+    }
+}
+
+#[test]
+fn nova_legacy_zero_guards_cover_all_exponents() {
+    let mut inputs = Vec::new();
+    for e in 0u32..512 {
+        for mantissa in [0, 1, 0x400000, 0x7fffff] {
+            inputs.push((e << 23) | mantissa);
+        }
+    }
+    for &a in &inputs {
+        let x = ProductFacts::literal(a);
+        for &b in &inputs {
+            let y = ProductFacts::literal(b);
+            for flush in [false, true] {
+                let value = |v: u32| {
+                    if flush && v & 0x7f800000 == 0 {
+                        f32::from_bits(v & 0x80000000)
+                    } else {
+                        f32::from_bits(v)
+                    }
+                };
+                let (l, r) = (value(a), value(b));
+                let expected = l == 0.0 || r == 0.0;
+                let guard = x.zero
+                    || y.zero
+                    || (!(x.unsigned && y.unsigned)
+                        && ((!x.nonzero && l == 0.0) || (!y.nonzero && r == 0.0)));
+                if guard != expected {
+                    assert!(expected);
+                    assert_eq!((l * r).to_bits(), 0);
+                }
+            }
+        }
+    }
+}

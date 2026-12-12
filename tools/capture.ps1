@@ -24,6 +24,7 @@ $build = Join-Path $PSScriptRoot '..\NOVA-BUILD.txt'
     Get-Content -LiteralPath $build
     "DoF batch=$env:LARP_DOF_BATCH GI fast=$env:LARP_GI_FAST"
     "XeFG timing=$env:LARP_NEXT_XEFG_TIME history=$env:LARP_NEXT_XEFG_HISTORY"
+    "Legacy product=$env:LARP_NEXT_LEGACY"
     "DXR directory=$env:LARP_NEXT_RT_DIRECTORY scratch=$env:LARP_NEXT_RT_SCRATCH sizes=$env:LARP_NEXT_RT_SIZES"
     "Next roots=$env:LARP_NEXT_ROOTS reads=$env:LARP_NEXT_READS budget=$env:LARP_NEXT_BUDGET retire=$env:LARP_NEXT_RETIRE"
     "denoise=$env:LARP_NOVA_DENOISE triangle=$env:LARP_NOVA_TRIANGLE_RT half=$env:LARP_NOVA_FP16 arena=$env:LARP_NOVA_ARENA"

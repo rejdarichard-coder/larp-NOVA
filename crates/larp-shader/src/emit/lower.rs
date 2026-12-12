@@ -5583,6 +5583,9 @@ impl<'a> Lower<'a> {
         if self.same_fsrc(inst, 0, 1) {
             return self.s.m.bin(c, Bin::Mul, a, a);
         }
+        if nova_legacy() {
+            return self.s.m.nova_legacy_product(c, a, b);
+        }
         let m = self.s.m.bin(c, Bin::Mul, a, b);
         let zero = self.s.m.f32(0);
         let az = self.s.m.cmp(c, pred::OEQ, a, zero);
@@ -15698,6 +15701,11 @@ mod rcp_tests {
         let r = rounded(a) + 1;
         assert_eq!(rcp_rounded_bits(a.to_bits(), r), r, "1/{a:e}, one off");
     }
+}
+
+pub(super) fn nova_legacy() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    host_is_amd() && *ON.get_or_init(|| std::env::var("LARP_NEXT_LEGACY").is_ok_and(|v| v == "1"))
 }
 
 pub(super) fn nova_rne() -> bool {

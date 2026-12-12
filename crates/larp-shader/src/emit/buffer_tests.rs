@@ -761,6 +761,16 @@ mod gpu {
         }
     }
 
+    #[test]
+    fn nova_legacy_material_codes_on_amd_path() {
+        let was = lower::TEST_HOST_AMD.replace(Some(true));
+        if std::env::var("LARP_NEXT_LEGACY").as_deref() == Ok("1") {
+            assert!(lower::nova_legacy());
+        }
+        normalized_codes_truncate_back_to_themselves();
+        lower::TEST_HOST_AMD.set(was);
+    }
+
     /// A title truncates `x * (2^n - 1)` back to the code it stored (a
     /// material index read from a vertex colour's alpha, as
     /// `v_mul_legacy_f32` by 255.0 then `v_cvt_u32_f32`): every code comes

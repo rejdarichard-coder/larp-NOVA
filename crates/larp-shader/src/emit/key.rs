@@ -51,6 +51,7 @@ pub const REVISIONS: &[(&str, u32)] = &[
     ("amd_split_joins", 2),
     ("compact_half", 1),
     ("nova_rne", 1),
+    ("nova_legacy", 1),
     ("reflection_rcp", 1),
 ];
 
@@ -69,6 +70,7 @@ fn takes(name: &str) -> bool {
         "amd_split_joins" => lower::host_is_amd(),
         "compact_half" => !lower::nova_rne() && super::compact_half_rounding(),
         "nova_rne" => lower::nova_rne(),
+        "nova_legacy" => lower::nova_legacy(),
         "reflection_rcp" => lower::reflection_rcp(),
         _ => true,
     }

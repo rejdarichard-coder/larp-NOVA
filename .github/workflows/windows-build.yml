@@ -60,6 +60,7 @@ jobs:
         shell: pwsh
         env:
           LARP_NOVA_RNE: '1'
+          LARP_NEXT_LEGACY: '1'
           LARP_COMPACT_HALF: '1'
           LARP_REFLECTION_RCP: '1'
         run: |

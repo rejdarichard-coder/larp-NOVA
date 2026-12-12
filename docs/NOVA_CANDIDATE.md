@@ -221,3 +221,22 @@ larpcity/larp da4376ef6. The directory shader is compiled at runtime and
 falls back to the original shader if creation fails. The sizing cache
 has no disk state. These changes do not alter the translator cache.
 Hardware timings, image comparisons and stability remain unverified.
+
+## NOVA Next 04 — exact legacy products
+
+Compare with 8f416db. Set LARP_NEXT_LEGACY to '0' in bin/nova.ps1 to
+restore the old lowering. The AMD path has its own translation revision
+and environment key. Warm up each cache before measuring.
+
+The public PortWatch VI community data (4lwayz/portwatch-vi, December 11)
+suggested VGLALALA/ReVictory-RDNA3. Its commits 9a7d042ea and deccb2f51
+target legacy multiplication. Its reported 7900 XTX results and the
+tracker's cross-hardware scores cannot predict RX 7800 XT performance.
+
+NOVA's independent proof keeps the legacy +0 rule even for -0 times
+a positive constant. A normal nonzero literal cannot trigger its own
+zero test. A known zero forces +0. A pair of unsigned conversions to
+float cannot generate negative zero or infinity. Unknown operands keep
+their guards. Literal subnormals are conservative under either FTZ mode.
+Test moving highlights, materials, vegetation and dark gradients.
+Check the normal run for new shader compilation spikes after warm-up.
