@@ -244,6 +244,56 @@ pub(crate) struct CopyRef<'a> {
 #[derive(Default)]
 struct Spans(std::collections::BTreeMap<u64, u64>);
 
+// Adapted from larpcity/larp ee0010673265a20ec0c6a45573cf9e50cdf7e816
+// by gaoxin and xinxin (GPL-3.0). Keep the previous operations for A/B
+// and for an independent reference in copy_runs_tests.
+impl Spans {
+    /// Add the bytes only if later writes do not already cover all of them.
+    /// Reuse the predecessor found by the coverage check. A touching range
+    /// on the left can usually grow in place.
+    fn add_if_uncovered(&mut self, from: u64, mut to: u64, scratch: &mut Vec<u64>) -> bool {
+        use std::ops::Bound::{Excluded, Included};
+
+        let mut extended = None;
+        if let Some((&left, end)) = self.0.range_mut(..=from).next_back() {
+            if *end >= to {
+                return false;
+            }
+            if *end >= from {
+                *end = to;
+                extended = Some(left);
+            }
+        }
+        // The predecessor already accounts for a key at `from`. Existing
+        // spans never touch, so absorbing a successor cannot reach another.
+        scratch.clear();
+        scratch.extend(self.0.range((Excluded(from), Included(to))).map(|(&a, _)| a));
+        if extended.is_some() && scratch.is_empty() {
+            return true;
+        }
+        for &a in scratch.iter() {
+            to = to.max(self.0.remove(&a).unwrap());
+        }
+        self.0.insert(extended.unwrap_or(from), to);
+        true
+    }
+
+    /// A conflicting write starts a new run. Leave this run untouched on
+    /// failure. Otherwise only the two immediate neighbours can touch.
+    fn try_add_disjoint(&mut self, from: u64, mut to: u64) -> bool {
+        let start = match self.0.range(..to).next_back() {
+            Some((_, &end)) if end > from => return false,
+            Some((&left, &end)) if end == from => left,
+            _ => from,
+        };
+        if let Some(right) = self.0.remove(&to) {
+            to = right;
+        }
+        self.0.insert(start, to);
+        true
+    }
+}
+
 impl Spans {
     /// Whether one range holds all of `[from, to)`.
     fn covers(&self, from: u64, to: u64) -> bool {
@@ -280,7 +330,7 @@ impl Spans {
 /// out (those hold later bytes); a copy that writes a byte an earlier copy
 /// of the run writes begins the next run, which the queue runs after it.
 fn copy_runs(copies: &[CopyRef<'_>]) -> Vec<Vec<usize>> {
-    copy_runs_core(copies.len(), |i| {
+    copy_runs_core(copies.len(), crate::perf_flags::nova_copy_plan(), |i| {
         let c = &copies[i];
         (c.to.as_raw() as usize, c.at, c.len)
     })
@@ -292,7 +342,7 @@ struct GenSpans {
     spans: Spans,
 }
 
-fn copy_runs_core(n: usize, get: impl Fn(usize) -> (usize, u64, u64)) -> Vec<Vec<usize>> {
+fn copy_runs_core(n: usize, combined: bool, get: impl Fn(usize) -> (usize, u64, u64)) -> Vec<Vec<usize>> {
     if n == 0 {
         return Vec::new();
     }
@@ -319,16 +369,24 @@ fn copy_runs_core(n: usize, get: impl Fn(usize) -> (usize, u64, u64)) -> Vec<Vec
     COPY_RUNS_SCRATCH.with(|cell| {
         let (items, state, cluster_spans, run_map, scratch, gen_ctr) = &mut *cell.borrow_mut();
         items.clear();
-        if items.capacity() < n {
-            items.reserve(n - items.capacity());
-        }
+        // reserve is relative to length, which is zero after clear.
+        items.reserve(n);
+        // One destination, monotonically disjoint writes need no sort or
+        // interval map. Empty ranges still follow the reference planner.
+        let mut ordered = combined;
         let mut any_zero = false;
         for i in 0..n {
             let (to, at, len) = get(i);
             if len == 0 {
                 any_zero = true;
             }
+            if ordered && let Some(&(dest, _, end, _)) = items.last() {
+                ordered = dest == to && end <= at;
+            }
             items.push((to, at, at.saturating_add(len), i as u32));
+        }
+        if ordered && !any_zero {
+            return vec![(0..n).collect()];
         }
         // Sort by (buffer, start offset) so overlapping intervals on the same
         // buffer are contiguous connected components.
@@ -382,8 +440,15 @@ fn copy_runs_core(n: usize, get: impl Fn(usize) -> (usize, u64, u64)) -> Vec<Vec
                 let mut survivors = 0usize;
                 let mut last_survivor = 0usize;
                 for &(_, at, end_at, idx) in cluster.iter() {
-                    if !cluster_spans.covers(at, end_at) {
+                    let added = if combined {
+                        cluster_spans.add_if_uncovered(at, end_at, scratch)
+                    } else if cluster_spans.covers(at, end_at) {
+                        false
+                    } else {
                         cluster_spans.add(at, end_at, scratch);
+                        true
+                    };
+                    if added {
                         survivors += 1;
                         last_survivor = idx as usize;
                     } else {
@@ -426,41 +491,40 @@ fn copy_runs_core(n: usize, get: impl Fn(usize) -> (usize, u64, u64)) -> Vec<Vec
             run_map.clear();
             *gen_ctr = 1;
         }
-        let mut cur_gen = *gen_ctr;
-        let mut runs: Vec<Vec<usize>> = Vec::new();
-        for i in 0..n {
-            let st = state[i];
+        let mut runs = vec![Vec::new()];
+        for (i, &st) in state.iter().enumerate() {
             if st == 0 {
                 continue;
             }
-            if st == 1 {
-                if runs.is_empty() {
+            if st == 2 {
+                let (to, at, len) = get(i);
+                let end_at = at.saturating_add(len);
+                let entry = run_map.entry(to).or_default();
+                if entry.gen_id != *gen_ctr {
+                    entry.spans.0.clear();
+                    entry.gen_id = *gen_ctr;
+                }
+                let added = if combined {
+                    entry.spans.try_add_disjoint(at, end_at)
+                } else if entry.spans.meets(at, end_at) {
+                    false
+                } else {
+                    entry.spans.add(at, end_at, scratch);
+                    true
+                };
+                if !added {
                     runs.push(Vec::new());
+                    *gen_ctr = gen_ctr.wrapping_add(1);
+                    if *gen_ctr == 0 {
+                        run_map.clear();
+                        *gen_ctr = 1;
+                    }
+                    let first = run_map.entry(to).or_default();
+                    first.gen_id = *gen_ctr;
+                    first.spans.0.clear();
+                    first.spans.0.insert(at, end_at);
                 }
-                runs.last_mut().unwrap().push(i);
-                continue;
             }
-            let (to, at, len) = get(i);
-            let end_at = at + len;
-            let conflict = runs.is_empty()
-                || run_map
-                    .get(&to)
-                    .is_some_and(|g| g.gen_id == cur_gen && g.spans.meets(at, end_at));
-            if conflict {
-                runs.push(Vec::new());
-                *gen_ctr = gen_ctr.wrapping_add(1);
-                if *gen_ctr == 0 {
-                    run_map.clear();
-                    *gen_ctr = 1;
-                }
-                cur_gen = *gen_ctr;
-            }
-            let entry = run_map.entry(to).or_default();
-            if entry.gen_id != cur_gen {
-                entry.spans.0.clear();
-                entry.gen_id = cur_gen;
-            }
-            entry.spans.add(at, end_at, scratch);
             runs.last_mut().unwrap().push(i);
         }
         if run_map.capacity().saturating_mul(std::mem::size_of::<(usize, GenSpans)>()) > KEEP_BYTES {
@@ -475,6 +539,21 @@ fn copy_runs_core(n: usize, get: impl Fn(usize) -> (usize, u64, u64)) -> Vec<Vec
 mod copy_runs_tests {
     use super::*;
 
+    #[test]
+    fn nova_copy_spans_bridge_neighbours_and_reject_conflicts_without_mutating() {
+        let mut spans = Spans::default();
+        let mut scratch = Vec::new();
+        for start in [0, 8, 16, 24] {
+            assert!(spans.try_add_disjoint(start, start + 4));
+        }
+        assert!(spans.try_add_disjoint(4, 8));
+        assert!(!spans.try_add_disjoint(11, 16));
+        assert_eq!(spans.0, [(0, 12), (16, 20), (24, 28)].into());
+        assert!(spans.add_if_uncovered(10, 24, &mut scratch));
+        assert!(!spans.add_if_uncovered(0, 28, &mut scratch));
+        assert_eq!(spans.0, [(0, 28)].into());
+    }
+
     fn copy_runs_ref(copies: &[(usize, u64, u64)]) -> Vec<Vec<usize>> {
         if copies.is_empty() {
             return Vec::new();
@@ -487,19 +566,19 @@ mod copy_runs_tests {
         let mut scratch = Vec::new();
         for (i, &(to, at, len)) in copies.iter().enumerate().rev() {
             let later = later.entry(to).or_default();
-            if !later.covers(at, at + len) {
+            if !later.covers(at, at.saturating_add(len)) {
                 kept[i] = true;
-                later.add(at, at + len, &mut scratch);
+                later.add(at, at.saturating_add(len), &mut scratch);
             }
         }
         let mut runs: Vec<Vec<usize>> = Vec::new();
         let mut run: std::collections::HashMap<usize, Spans> = std::collections::HashMap::new();
         for (i, &(to, at, len)) in copies.iter().enumerate().filter(|(i, _)| kept[*i]) {
-            if runs.is_empty() || run.get(&to).is_some_and(|s| s.meets(at, at + len)) {
+            if runs.is_empty() || run.get(&to).is_some_and(|s| s.meets(at, at.saturating_add(len))) {
                 runs.push(Vec::new());
                 run.clear();
             }
-            run.entry(to).or_default().add(at, at + len, &mut scratch);
+            run.entry(to).or_default().add(at, at.saturating_add(len), &mut scratch);
             if let Some(last) = runs.last_mut() {
                 last.push(i);
             }
@@ -508,7 +587,7 @@ mod copy_runs_tests {
     }
 
     #[test]
-    fn copy_runs_matches_reference_fuzz() {
+    fn nova_copy_runs_matches_reference_fuzz() {
         let mut seed: u64 = 0x1234_5678_9ABC_DEF0;
         let mut next = || -> u64 {
             seed ^= seed << 13;
@@ -518,6 +597,9 @@ mod copy_runs_tests {
         };
         let fixed: Vec<Vec<(usize, u64, u64)>> = vec![
             vec![],
+            vec![(1, 0, 4), (1, 4, 8), (1, 24, 4)],
+            vec![(1, u64::MAX - 8, 16), (1, u64::MAX - 4, 12)],
+            vec![(1, 1, 7), (2, 10, 10), (1, 6, 8), (2, 11, 11)],
             vec![(1, 0, 16)],
             vec![(1, 0, 20), (1, 0, 10), (1, 10, 10)],
             vec![(1, 5, 10), (1, 0, 10), (1, 10, 10)],
@@ -528,7 +610,8 @@ mod copy_runs_tests {
         ];
         for case in &fixed {
             let expected = copy_runs_ref(case);
-            let actual = copy_runs_core(case.len(), |i| case[i]);
+            assert_eq!(copy_runs_core(case.len(), false, |i| case[i]), expected);
+            let actual = copy_runs_core(case.len(), true, |i| case[i]);
             assert_eq!(actual, expected, "fixed case failed: {case:?}");
         }
         for _ in 0..2000 {
@@ -543,7 +626,8 @@ mod copy_runs_tests {
                 case.push((to, at, len));
             }
             let expected = copy_runs_ref(&case);
-            let actual = copy_runs_core(case.len(), |i| case[i]);
+            assert_eq!(copy_runs_core(case.len(), false, |i| case[i]), expected);
+            let actual = copy_runs_core(case.len(), true, |i| case[i]);
             assert_eq!(actual, expected, "fuzz case failed: {case:?}");
         }
     }
@@ -3006,14 +3090,14 @@ const SCRATCH_CHUNK: u64 = 4 << 20;
 /// lists put a few constants or a rectangle's corners there, and every
 /// list that did took 4 MiB of the PC's memory for it.
 const SCRATCH_FIRST: u64 = 256 << 10;
+const SCRATCH_MIDDLE: u64 = 1 << 20;
 
 // Adapted from vanya890, larpcity/larp 7605b3868. A medium list can
 // retain 3 MiB less. A list growing past it may need one extra allocation.
 fn scratch_tier(previous: Option<u64>, len: u64, intermediate: bool) -> u64 {
-    const MID: u64 = 1 << 20;
     match previous {
         None if len <= SCRATCH_FIRST => SCRATCH_FIRST,
-        None | Some(SCRATCH_FIRST) if intermediate && len <= MID => MID,
+        None | Some(SCRATCH_FIRST) if intermediate && len <= SCRATCH_MIDDLE => SCRATCH_MIDDLE,
         _ => SCRATCH_CHUNK,
     }
 }
@@ -3083,32 +3167,86 @@ fn scratch_buffer(host: &Host, size: u64) -> Option<(ID3D12Resource, *mut u8)> {
 /// Things of some sizes that nothing holds now, kept for whoever next asks
 /// for one of the same size.
 struct Spare<T> {
+    bins: [Vec<T>; 3],
     kept: Vec<(T, u64)>,
     bytes: u64,
 }
 
 impl<T> Spare<T> {
     const fn new() -> Self {
-        Spare { kept: Vec::new(), bytes: 0 }
+        Spare { bins: [const { Vec::new() }; 3], kept: Vec::new(), bytes: 0 }
+    }
+
+    // Each tier has its own stack. Keep exact-size LIFO for other sizes
+    // and when disabled. All tiers still compete for one byte budget.
+    fn bin(&mut self, size: u64, enabled: bool) -> Option<&mut Vec<T>> {
+        if !enabled {
+            return None;
+        }
+        let index = match size {
+            SCRATCH_FIRST => 0,
+            SCRATCH_MIDDLE => 1,
+            SCRATCH_CHUNK => 2,
+            _ => return None,
+        };
+        Some(&mut self.bins[index])
     }
 
     /// A kept thing of `size` bytes, the one given last.
-    fn take(&mut self, size: u64) -> Option<T> {
-        let at = self.kept.iter().rposition(|(_, s)| *s == size)?;
+    fn take(&mut self, size: u64, enabled: bool) -> Option<T> {
+        let item = if let Some(bin) = self.bin(size, enabled) {
+            bin.pop()?
+        } else {
+            let at = self.kept.iter().rposition(|(_, s)| *s == size)?;
+            self.kept.remove(at).0
+        };
         self.bytes -= size;
-        Some(self.kept.remove(at).0)
+        Some(item)
     }
 
     /// Keeps `thing` (`size` bytes) unless that takes the kept bytes past
     /// `most`: then it comes back.
-    fn give(&mut self, thing: T, size: u64, most: u64) -> Option<T> {
-        if self.bytes + size > most {
+    fn give(&mut self, thing: T, size: u64, most: u64, enabled: bool) -> Option<T> {
+        if size > most.saturating_sub(self.bytes) {
             return Some(thing);
         }
         self.bytes += size;
-        self.kept.push((thing, size));
+        if let Some(bin) = self.bin(size, enabled) {
+            bin.push(thing);
+        } else {
+            self.kept.push((thing, size));
+        }
         None
     }
+}
+
+#[test]
+fn nova_scratch_bins_match_mixed_pool() {
+    let (mut old, mut new) = (Spare::new(), Spare::new());
+    let sizes = [SCRATCH_FIRST, SCRATCH_MIDDLE, SCRATCH_CHUNK, 512 << 10];
+    let mut seed = 42u32;
+    let mut rejected = 0;
+    for id in 0..20_000 {
+        seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+        let size = sizes[(seed >> 30) as usize];
+        if seed & 0x100 != 0 {
+            let expected = old.give(id, size, SPARE_MOST, false);
+            assert_eq!(new.give(id, size, SPARE_MOST, true), expected);
+            rejected += usize::from(expected.is_some());
+        } else {
+            assert_eq!(new.take(size, true), old.take(size, false));
+        }
+        assert_eq!(new.bytes, old.bytes);
+        assert!(new.bytes <= SPARE_MOST);
+    }
+    assert!(rejected > 0);
+    for size in sizes {
+        while let Some(item) = old.take(size, false) {
+            assert_eq!(new.take(size, true), Some(item));
+        }
+        assert_eq!(new.take(size, true), None);
+    }
+    assert_eq!(new.bytes, 0);
 }
 
 /// Scratch chunks no list holds.
@@ -3116,7 +3254,8 @@ static SPARE: Mutex<Spare<Chunk>> = Mutex::new(Spare::new());
 
 /// A scratch chunk of `size` bytes: one kept ([`SPARE`]) or a new one.
 fn take_chunk(host: &Host, size: u64) -> Option<Chunk> {
-    if let Some(chunk) = SPARE.lock().unwrap_or_else(|e| e.into_inner()).take(size)
+    let bins = crate::perf_flags::nova_scratch_bins();
+    if let Some(chunk) = SPARE.lock().unwrap_or_else(|e| e.into_inner()).take(size, bins)
     {
         ALIVE[3].fetch_sub(1, Ordering::Relaxed);
         ALIVE[4].fetch_sub(size, Ordering::Relaxed);
@@ -3149,11 +3288,12 @@ fn give_chunks(chunks: Vec<(Chunk, u64)>) {
     if chunks.is_empty() {
         return;
     }
+    let bins = crate::perf_flags::nova_scratch_bins();
     let mut freed = Vec::new();
     {
         let mut spare = SPARE.lock().unwrap_or_else(|e| e.into_inner());
         for (chunk, size) in chunks {
-            match spare.give(chunk, size, SPARE_MOST) {
+            match spare.give(chunk, size, SPARE_MOST, bins) {
                 None => {
                     ALIVE[3].fetch_add(1, Ordering::Relaxed);
                     ALIVE[4].fetch_add(size, Ordering::Relaxed);

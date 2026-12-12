@@ -47,3 +47,27 @@ pub(crate) fn opt_release_held() -> bool {
         "non-blocking release_held + bounded COM reaper",
     )
 }
+
+#[inline]
+pub(crate) fn nova_copy_plan() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    env_bool(&ON, "LARP_NOVA_COPY_PLAN", "combined upload interval checks")
+}
+
+#[inline]
+pub(crate) fn nova_scratch_bins() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    env_bool(&ON, "LARP_NOVA_SCRATCH_BINS", "size-specific scratch reuse")
+}
+
+#[inline]
+pub(crate) fn nova_mip_trim() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    env_bool(&ON, "LARP_NOVA_MIP_TRIM", "once-per-frame mip check")
+}
+
+#[inline]
+pub(crate) fn nova_mip_read() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    env_bool(&ON, "LARP_NOVA_MIP_READ", "read upload rows outside mip lock")
+}
