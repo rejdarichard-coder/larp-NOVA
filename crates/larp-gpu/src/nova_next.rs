@@ -11,7 +11,7 @@ pub(crate) fn init(amd: bool) {
     let _ = AMD.set(amd);
 }
 
-fn enabled(key: &str, flag: &'static OnceLock<bool>) -> bool {
+pub(crate) fn enabled(key: &str, flag: &'static OnceLock<bool>) -> bool {
     AMD.get() == Some(&true) && *flag.get_or_init(|| std::env::var(key).as_deref() == Ok("1"))
 }
 

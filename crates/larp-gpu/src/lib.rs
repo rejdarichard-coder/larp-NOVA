@@ -31,6 +31,7 @@ mod heaps;
 mod sparse;
 pub mod cardmem;
 mod nova_next;
+mod nova_rt;
 mod xefg_next;
 mod hostmem;
 mod poolheap;

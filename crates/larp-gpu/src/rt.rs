@@ -162,6 +162,9 @@ struct Ready {
     positions: Pass,
     /// The empty top level (built and run before anything could bind it).
     empty: ID3D12Resource,
+    empty_gpu: u64,
+    sizes: Mutex<HashMap<SizeKey, Sizes>>,
+    counts_gpu: u64,
     /// The sites' counters (`larp_shader::emit::sites::RT_COUNTS` dwords), then the
     /// instance misses: written by shaders, read here.
     counts: ID3D12Resource,
@@ -258,6 +261,10 @@ fn make_ready() -> Option<Ready> {
         device,
         decode,
         positions,
+        // SAFETY: both buffers stay alive at fixed addresses for Ready's lifetime.
+        empty_gpu: unsafe { empty.GetGPUVirtualAddress() },
+        sizes: Mutex::new(HashMap::new()),
+        counts_gpu: unsafe { counts.GetGPUVirtualAddress() },
         empty,
         counts,
         #[cfg(feature = "diagnostics")]
@@ -275,7 +282,12 @@ fn make_ready() -> Option<Ready> {
 fn make_copies(device: &ID3D12Device, size: u64) -> Option<Copies> {
     let triangles = pass(device, "triangle positions", TRIANGLES, &TRIANGLES_ROOT)?;
     let copy = pass(device, "copies of positions", COPY, &COPY_ROOT)?;
-    let instances = pass(device, "instances with their copies", INSTANCES, &INSTANCES_ROOT)?;
+    let instances = if rt_directory() {
+        pass(device, "indexed instances", &format!("#define NOVA_DIRECTORY 1\n{INSTANCES}"), &INSTANCES_ROOT)
+            .or_else(|| pass(device, "instances with their copies", INSTANCES, &INSTANCES_ROOT))?
+    } else {
+        pass(device, "instances with their copies", INSTANCES, &INSTANCES_ROOT)?
+    };
     const WHAT: &str = "ray tracing positions' pool";
     let sparse = Sparse::new(size, POOL_CHUNK, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, Class::Positions);
     let pool = match &sparse {
@@ -1026,6 +1038,7 @@ where
 /// ([`Holds`]), and the copies' ranges.
 struct Live {
     table: Vec<u64>,
+    directory_code: u32,
     offsets: Vec<u32>,
     holds: Arc<Holds>,
     ranges: Arc<Vec<Arc<Range>>>,
@@ -1079,8 +1092,17 @@ fn live() -> Arc<Live> {
     // (in the order of the title addresses: the map's)
     buffers.sort_unstable_by_key(|r| r.as_raw() as usize);
     buffers.dedup_by_key(|r| r.as_raw() as usize);
+    let mut offsets = offsets;
+    let mut directory_code = 0;
+    if rt_directory()
+        && let Some((code, bounds)) = crate::nova_rt::directory(&table)
+    {
+        offsets.extend_from_slice(&bounds);
+        directory_code = code;
+    }
     let live = Arc::new(Live {
         table,
+        directory_code,
         offsets,
         ranges: Arc::new(ranges),
         holds: Arc::new(Holds { buffers, leases, spans }),
@@ -1242,8 +1264,7 @@ pub(crate) fn structure(list: &HostList, title: Option<u64>, hash: &str, view: u
     }
     list.keep(&ready.empty);
     count(hash, P_BOUND_EMPTY);
-    // SAFETY: a live buffer.
-    Some((unsafe { ready.empty.GetGPUVirtualAddress() }, pool))
+    Some((ready.empty_gpu, pool))
 }
 
 // ---- the prebuilt structures' buffers ----
@@ -2078,6 +2099,9 @@ pub(crate) fn built(list: usize, count: u32, descs: *const u8) {
     // Every description's scratch address (+0x28): each build's range ends where the next of
     // the call begins.
     let scratches: Vec<u64> = (0..count).map(|i| read::<u64>(descs as u64 + i * 80 + 0x28).unwrap_or(0)).collect();
+    static INDEX: OnceLock<bool> = OnceLock::new();
+    let indexed = crate::nova_next::enabled("LARP_NEXT_RT_SCRATCH", &INDEX);
+    let ordered = crate::nova_rt::ordered(&scratches, indexed);
     let mut jobs = Vec::new();
     for i in 0..count {
         let d = descs as u64 + i * 80;
@@ -2100,7 +2124,7 @@ pub(crate) fn built(list: usize, count: u32, descs: *const u8) {
                 None => (job.info.ResultDataMaxSizeInBytes, "a build"),
             };
             let Some((block, span)) = placed(dest, need, what) else { continue };
-            let Some(scratch) = title_scratch(dest, scratches[i as usize], &scratches) else { continue };
+            let Some(scratch) = title_scratch(dest, scratches[i as usize], &scratches, ordered.as_deref()) else { continue };
             job.block = Some(block);
             job.span = span.map(|s| (s, need));
             job.scratch = Some(scratch);
@@ -2121,7 +2145,7 @@ pub(crate) fn built(list: usize, count: u32, descs: *const u8) {
 /// reuse the buffer the title puts an unordered access barrier, as on the console. Refused,
 /// counted (the record at `dest` ends), when the description names no scratch, the address
 /// is in no memory the card owns, or its host address is not on 256 bytes.
-fn title_scratch(dest: u64, at: u64, all: &[u64]) -> Option<(u64, u64)> {
+fn title_scratch(dest: u64, at: u64, all: &[u64], ordered: Option<&[u64]>) -> Option<(u64, u64)> {
     let refuse = |why: usize| {
         C[why].fetch_add(1, Ordering::Relaxed);
         map().as_mut().and_then(|m| gone(m, dest));
@@ -2141,7 +2165,7 @@ fn title_scratch(dest: u64, at: u64, all: &[u64]) -> Option<(u64, u64)> {
         return refuse(C_SCRATCH_NOT_OWNED);
     };
     let left = copy.left(at);
-    let range = all.iter().filter(|&&s| s > at).min().map_or(left, |&next| (next - at).min(left));
+    let range = crate::nova_rt::next(all, ordered, at).map_or(left, |next| (next - at).min(left));
     let gpu = copy.gpu(at);
     // D3D12 wants a build's scratch on 256 bytes; the title's are (its cursor steps by 256 from
     // its buffer's start), so the host's are when the copy begins where the title's buffer does.
@@ -2470,26 +2494,123 @@ fn job(dest: u64, inputs: u64) -> Option<Job> {
     Some(job)
 }
 
+fn rt_directory() -> bool {
+    static DIRECT: OnceLock<bool> = OnceLock::new();
+    crate::nova_next::enabled("LARP_NEXT_RT_DIRECTORY", &DIRECT)
+}
+
+type Sizes = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_PREBUILD_INFO;
+
+// D3D12 prebuild uses address presence, never contents. Key every other
+// triangle field, including the full stride. Never persist across devices.
+#[derive(Clone, Copy, Hash, PartialEq, Eq)]
+enum SizeKey {
+    Top(u32, u32, bool),
+    Triangle {
+        flags: u32,
+        geometry: i32,
+        formats: [i32; 2],
+        counts: [u32; 2],
+        stride: u64,
+        present: [bool; 3],
+    },
+}
+
+fn size_key(top: bool, flags: u32, count: u32, geo: &[D3D12_RAYTRACING_GEOMETRY_DESC], instances: u64) -> Option<SizeKey> {
+    if top {
+        return Some(SizeKey::Top(flags, count, instances != 0));
+    }
+    let [g] = geo else { return None };
+    if g.Type != D3D12_RAYTRACING_GEOMETRY_TYPE_TRIANGLES {
+        return None;
+    }
+    // SAFETY: checked the discriminant above.
+    let t = unsafe { g.Anonymous.Triangles };
+    Some(SizeKey::Triangle {
+        flags,
+        geometry: g.Flags.0,
+        formats: [t.IndexFormat.0, t.VertexFormat.0],
+        counts: [t.IndexCount, t.VertexCount],
+        stride: t.VertexBuffer.StrideInBytes,
+        present: [t.Transform3x4 != 0, t.IndexBuffer != 0, t.VertexBuffer.StartAddress != 0],
+    })
+}
+
+static SIZE_HITS: AtomicU64 = AtomicU64::new(0);
+static SIZE_CALLS: AtomicU64 = AtomicU64::new(0);
+
+fn sizes(ready: &Ready, top: bool, flags: u32, count: u32, geo: &[D3D12_RAYTRACING_GEOMETRY_DESC], instances: u64) -> Sizes {
+    static ON: OnceLock<bool> = OnceLock::new();
+    let key = if crate::nova_next::enabled("LARP_NEXT_RT_SIZES", &ON) {
+        size_key(top, flags, count, geo, instances)
+    } else {
+        None
+    };
+    if let Some(k) = key
+        && let Ok(cache) = ready.sizes.try_lock()
+        && let Some(&info) = cache.get(&k)
+    {
+        SIZE_HITS.fetch_add(1, Ordering::Relaxed);
+        return info;
+    }
+    let inputs = host_inputs(top, flags, count, geo, instances);
+    let mut info = Sizes::default();
+    SIZE_CALLS.fetch_add(1, Ordering::Relaxed);
+    // SAFETY: descriptions live through the call. No cache lock held.
+    unsafe { ready.device.GetRaytracingAccelerationStructurePrebuildInfo(&inputs, &mut info) };
+    if info.ResultDataMaxSizeInBytes != 0
+        && let Some(k) = key
+        && let Ok(mut cache) = ready.sizes.try_lock()
+    {
+        if cache.len() >= 4096 {
+            cache.clear();
+        }
+        cache.insert(k, info);
+    }
+    info
+}
+
+#[test]
+fn nova_rt_size_key_tracks_triangle_shape() {
+    let key = |flags, transform, vertices, stride| {
+        let mut g = D3D12_RAYTRACING_GEOMETRY_DESC::default();
+        g.Type = D3D12_RAYTRACING_GEOMETRY_TYPE_TRIANGLES;
+        g.Anonymous.Triangles = D3D12_RAYTRACING_GEOMETRY_TRIANGLES_DESC {
+            Transform3x4: transform,
+            VertexCount: vertices,
+            VertexBuffer: D3D12_GPU_VIRTUAL_ADDRESS_AND_STRIDE { StartAddress: 256, StrideInBytes: stride },
+            ..Default::default()
+        };
+        size_key(false, flags, 1, &[g], 0).unwrap()
+    };
+    let base = key(0, 256, 100, 12);
+    assert!(base == key(0, 512, 100, 12));
+    assert!(base != key(1, 256, 100, 12));
+    assert!(base != key(0, 0, 100, 12));
+    assert!(base != key(0, 256, 101, 12));
+    assert!(base != key(0, 256, 100, 16));
+    assert!(size_key(false, 0, 0, &[], 0).is_none());
+    assert!(size_key(true, 0, 1, &[], 128) != size_key(true, 0, 2, &[], 128));
+}
+
 /// The host's sizes of `job` built in full (an update's scratch beside them), into
 /// [`Job::info`]: the prebuild of the inputs the build will take, with the addresses the
 /// build sets later (transforms, decoded indices and positions, the instances) present.
 fn size_job(ready: &Ready, job: &mut Job) {
-    // SAFETY: a live buffer of ours; its address is only compared with null by the prebuild.
-    let stand_in = unsafe { ready.empty.GetGPUVirtualAddress() };
-    let mut geometries = job.geometries.clone();
+    let stand_in = ready.empty_gpu;
+    // Descriptions are already final for ordinary triangle geometry.
+    let mut geometries = std::borrow::Cow::Borrowed(job.geometries.as_slice());
     for g in job.transforms.iter().map(|t| t.0) {
-        geometries[g].Anonymous.Triangles.Transform3x4 = stand_in;
+        geometries.to_mut()[g].Anonymous.Triangles.Transform3x4 = stand_in;
     }
     for g in job.decodes.iter().map(|d| d.0) {
-        geometries[g].Anonymous.Triangles.IndexBuffer = stand_in;
+        geometries.to_mut()[g].Anonymous.Triangles.IndexBuffer = stand_in;
     }
     for g in job.positions.iter().map(|p| p.0) {
-        geometries[g].Anonymous.Triangles.VertexBuffer.StartAddress = stand_in;
+        geometries.to_mut()[g].Anonymous.Triangles.VertexBuffer.StartAddress = stand_in;
     }
     let instances = if job.top && job.count > 0 { stand_in } else { 0 };
-    let inputs = host_inputs(job.top, job.flags & !0x20, job.count, &geometries, instances);
-    // SAFETY: inputs whose descriptions live through the call; D3D12 reads no address.
-    unsafe { ready.device.GetRaytracingAccelerationStructurePrebuildInfo(&inputs, &mut job.info) };
+    job.info = sizes(ready, job.top, job.flags & !0x20, job.count, &geometries, instances);
 }
 
 thread_local! {
@@ -2683,8 +2804,7 @@ pub(crate) fn prebuild(inputs: u64, stream: u64) -> Option<[u64; 3]> {
             );
         });
     }
-    // SAFETY: a live buffer of ours; its address is only compared with null by the prebuild.
-    let stand_in = unsafe { ready.empty.GetGPUVirtualAddress() };
+    let stand_in = ready.empty_gpu;
     let sized = header(inputs).and_then(|h| {
         let mut geometries = Vec::new();
         if !h.top {
@@ -2693,10 +2813,7 @@ pub(crate) fn prebuild(inputs: u64, stream: u64) -> Option<[u64; 3]> {
             }
         }
         let instances = if h.top && h.count > 0 { stand_in } else { 0 };
-        let inputs = host_inputs(h.top, h.flags, h.count, &geometries, instances);
-        let mut info = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_PREBUILD_INFO::default();
-        // SAFETY: inputs whose descriptions live through the call; D3D12 reads no address.
-        unsafe { ready.device.GetRaytracingAccelerationStructurePrebuildInfo(&inputs, &mut info) };
+        let info = sizes(ready, h.top, h.flags, h.count, &geometries, instances);
         Ok((h.top, h.top.then_some(h.count), info))
     });
     match sized {
@@ -3048,11 +3165,11 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
         ready.copies.instances.bind(l);
         l.hold(Box::new(array.clone()));
         #[cfg(feature = "diagnostics")]
-        count_instances(&job.described, table, offsets);
+        count_instances(&job.described, table, &offsets[..table.len() / 2]);
         let array_gpu = ready.copies.gpu + array.at;
         // SAFETY: an open list, live buffers.
         unsafe {
-            let constants = [job.count, (table.len() / 2) as u32, bias, 0];
+            let constants = [job.count, (table.len() / 2) as u32, bias, live.directory_code];
             l.list.SetComputeRoot32BitConstants(0, 4, constants.as_ptr().cast(), 0);
             l.list.SetComputeRootShaderResourceView(1, source - u64::from(bias));
             l.list.SetComputeRootShaderResourceView(2, table_gpu);
@@ -3060,7 +3177,7 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
             l.list.SetComputeRootUnorderedAccessView(4, out.GetGPUVirtualAddress());
             l.list.SetComputeRootUnorderedAccessView(
                 5,
-                ready.counts.GetGPUVirtualAddress() + u64::from(larp_shader::emit::sites::RT_COUNTS) * 4,
+                ready.counts_gpu + u64::from(larp_shader::emit::sites::RT_COUNTS) * 4,
             );
             l.list.SetComputeRootUnorderedAccessView(6, array_gpu);
             // The array may be written again in place: after any dispatch on this list that
@@ -3694,6 +3811,11 @@ const COPY_ROOT: RootShape = RootShape { constants: 4, srvs: 0, uavs: 1 };
 
 /// One of our passes, `source` compiled for a root signature of `shape`.
 fn pass(device: &ID3D12Device, what: &str, source: &str, shape: &RootShape) -> Option<Pass> {
+    let code = compile_pass(what, source)?;
+    make_pass(device, what, code, shape)
+}
+
+fn compile_pass(what: &str, source: &str) -> Option<ID3DBlob> {
     let mut code: Option<ID3DBlob> = None;
     let mut errors: Option<ID3DBlob> = None;
     // SAFETY: the source and names live through the call; out pointers ours.
@@ -3721,7 +3843,16 @@ fn pass(device: &ID3D12Device, what: &str, source: &str, shape: &RootShape) -> O
         tracing::warn!(what, errors = text.unwrap_or_default(), "host ray tracing: a pass of ours does not compile");
         return None;
     }
-    let code = code?;
+    code
+}
+
+#[test]
+fn nova_rt_instance_shader_compiles_both_paths() {
+    assert!(compile_pass("instances", INSTANCES).is_some());
+    assert!(compile_pass("indexed instances", &format!("#define NOVA_DIRECTORY 1\n{INSTANCES}")).is_some());
+}
+
+fn make_pass(device: &ID3D12Device, what: &str, code: ID3DBlob, shape: &RootShape) -> Option<Pass> {
     let mut params = vec![crate::host::root_param_constants(0, shape.constants)];
     params.extend((0..shape.srvs).map(|r| crate::host::root_param_descriptor(D3D12_ROOT_PARAMETER_TYPE_SRV, r)));
     params.extend((0..shape.uavs).map(|r| crate::host::root_param_descriptor(D3D12_ROOT_PARAMETER_TYPE_UAV, r)));
@@ -3848,7 +3979,7 @@ void main(uint3 id : SV_DispatchThreadID) {
 /// offset of the entry's copy or [`NONE`]; instance i's goes to dword i of the instance array
 /// (u2), [`NONE`] for an instance that names no bottom level or one with no host structure.
 const INSTANCES: &str = r"
-cbuffer C : register(b0) { uint count; uint entries; uint bias; uint unused; };
+cbuffer C : register(b0) { uint count; uint entries; uint bias; uint directory_code; };
 ByteAddressBuffer src : register(t0);
 ByteAddressBuffer table : register(t1);
 RWByteAddressBuffer outb : register(u0);
@@ -3872,6 +4003,18 @@ void main(uint3 id : SV_DispatchThreadID) {
     if (blas.x != 0u || blas.y != 0u) {
         uint lo = 0u;
         uint hi = entries;
+#ifdef NOVA_DIRECTORY
+        // The CPU appends 257 bounds to the per-entry copy offsets.
+        [branch]
+        if (directory_code != 0u) {
+            uint shift = directory_code - 1u;
+            uint bucket = shift >= 32u ? blas.y >> (shift & 31u) :
+                (blas.x >> (shift & 31u)) | (shift == 0u ? 0u : blas.y << ((32u - shift) & 31u));
+            uint2 bounds = copies.Load2(4u * (entries + (bucket & 255u)));
+            lo = bounds.x;
+            hi = bounds.y;
+        }
+#endif
         while (lo < hi) {
             uint mid = (lo + hi) / 2u;
             if (before(table.Load2(16u * mid), blas)) lo = mid + 1u; else hi = mid;
@@ -4686,6 +4829,11 @@ static FAILURES_SEEN: AtomicU64 = AtomicU64::new(0);
 /// of the sites with a candidate body.
 #[cfg(feature = "diagnostics")]
 pub(crate) fn report(frames: f64) {
+    let hits = SIZE_HITS.swap(0, Ordering::Relaxed);
+    let calls = SIZE_CALLS.swap(0, Ordering::Relaxed);
+    if hits + calls != 0 {
+        tracing::info!(hits, calls, "NOVA DXR prebuild cache");
+    }
     let c: Vec<u64> = C.iter().map(|v| v.swap(0, Ordering::Relaxed)).collect();
     let pc: Vec<Vec<u64>> = P.iter().map(|p| p.iter().map(|v| v.swap(0, Ordering::Relaxed)).collect()).collect();
     let declared = std::mem::take(&mut *DECLARED.lock().unwrap_or_else(|e| e.into_inner()));

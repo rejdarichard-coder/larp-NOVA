@@ -194,3 +194,30 @@ GPU execution time or generated-picture pacing. The timed-tag count
 checks whether the title supplied usable timing. Compare native FPS in
 a separate normal run. The overlay clears stale generation multipliers
 on single-picture presents. Intel still controls swap-chain pacing.
+
+## NOVA Next 03 — Radeon DXR build and instance lookup
+
+Compare with 516373b, using the same warm route and console profile.
+Keep RT, 4K FSR Balanced and XeSS 2x active. In bin/nova.ps1 change
+one of the following from '1' to '0' and restart to isolate it.
+
+* LARP_NEXT_RT_DIRECTORY narrows the GPU binary search for each instance
+  using 257 offsets appended to the existing upload (1,028 bytes).
+  Small or skewed tables use full searches. The final full 64-bit match,
+  missing-instance handling, masks, geometry and ray counts are unchanged.
+  Look for missing reflected objects and incorrect shadows while moving.
+* LARP_NEXT_RT_SCRATCH orders batches of 16 or more scratch addresses
+  and searches for the strict successor. Duplicate addresses retain the
+  original range semantics. No build order or fence changes.
+* LARP_NEXT_RT_SIZES reuses nonzero DXR prebuild sizes for top levels
+  and single triangle descriptions on the same device. The 4,096-entry
+  cache uses exact keys and bypasses contention. Multiple geometries
+  still go to the driver. Capture lines labelled NOVA DXR prebuild
+  cache show hits and driver calls since the previous report.
+
+Ordinary geometry is borrowed until a stand-in address must be patched.
+Immutable GPU addresses are stored with their owning resources following
+larpcity/larp da4376ef6. The directory shader is compiled at runtime and
+falls back to the original shader if creation fails. The sizing cache
+has no disk state. These changes do not alter the translator cache.
+Hardware timings, image comparisons and stability remain unverified.
