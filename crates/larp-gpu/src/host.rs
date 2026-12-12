@@ -371,21 +371,19 @@ fn copy_runs_core(n: usize, combined: bool, get: impl Fn(usize) -> (usize, u64, 
         items.clear();
         // reserve is relative to length, which is zero after clear.
         items.reserve(n);
-        // One destination, monotonically disjoint writes need no sort or
-        // interval map. Empty ranges still follow the reference planner.
-        let mut ordered = combined;
         let mut any_zero = false;
         for i in 0..n {
             let (to, at, len) = get(i);
-            if len == 0 {
-                any_zero = true;
-            }
-            if ordered && let Some(&(dest, _, end, _)) = items.last() {
-                ordered = dest == to && end <= at;
-            }
+            any_zero |= len == 0;
             items.push((to, at, at.saturating_add(len), i as u32));
         }
-        if ordered && !any_zero {
+        // Already ordered, non-overlapping writes need neither sorting nor
+        // an interval map. Buffer addresses may increase but never recur.
+        if combined && !any_zero && items.windows(2).all(|pair| {
+            let (a, _, end, _) = pair[0];
+            let (b, at, _, _) = pair[1];
+            a < b || (a == b && end <= at)
+        }) {
             return vec![(0..n).collect()];
         }
         // Sort by (buffer, start offset) so overlapping intervals on the same
@@ -435,6 +433,29 @@ fn copy_runs_core(n: usize, combined: bool, get: impl Fn(usize) -> (usize, u64, 
                 }
             } else {
                 let cluster = &mut items[start..end];
+                // In large repeated-upload clusters collapse adjacent exact
+                // duplicates before sorting by submission order. Equal offsets
+                // need not be stable: retain the greatest input index.
+                let cluster = if combined && !any_zero && clen >= 32
+                    && cluster[0].1 == cluster[1].1
+                {
+                    let mut last = 0;
+                    for j in 1..clen {
+                        let (_, at, limit, idx) = cluster[j];
+                        let (_, prev, prev_limit, prev_idx) = cluster[last];
+                        if at == prev && limit == prev_limit {
+                            state[idx.min(prev_idx) as usize] = 0;
+                            kept_count -= 1;
+                            cluster[last].3 = idx.max(prev_idx);
+                        } else {
+                            last += 1;
+                            cluster[last] = cluster[j];
+                        }
+                    }
+                    &mut cluster[..=last]
+                } else {
+                    cluster
+                };
                 cluster.sort_unstable_by(|a, b| b.3.cmp(&a.3));
                 cluster_spans.0.clear();
                 let mut survivors = 0usize;
@@ -598,6 +619,9 @@ mod copy_runs_tests {
         let fixed: Vec<Vec<(usize, u64, u64)>> = vec![
             vec![],
             vec![(1, 0, 4), (1, 4, 8), (1, 24, 4)],
+            vec![(1, 8, 64); 256],
+            (0..2048).map(|i| (1, (i % 32) * 32, 256)).collect(),
+            (0..512).map(|i| (1, (i % 13) * 4, 32 + i % 3)).collect(),
             vec![(1, u64::MAX - 8, 16), (1, u64::MAX - 4, 12)],
             vec![(1, 1, 7), (2, 10, 10), (1, 6, 8), (2, 11, 11)],
             vec![(1, 0, 16)],
@@ -614,15 +638,17 @@ mod copy_runs_tests {
             let actual = copy_runs_core(case.len(), true, |i| case[i]);
             assert_eq!(actual, expected, "fixed case failed: {case:?}");
         }
-        for _ in 0..2000 {
-            let n = (next() % 40) as usize;
-            let bufs = 1 + (next() % 5) as usize;
+        for trial in 0..2250 {
+            // Dense batches force compaction with interleaved range sizes.
+            let dense = trial >= 2000;
+            let n = if dense { 256 } else { (next() % 40) as usize };
+            let bufs = if dense { 1 } else { 1 + (next() % 5) as usize };
             let max_off = 1 + (next() % 64);
             let mut case = Vec::with_capacity(n);
             for _ in 0..n {
                 let to = 1 + (next() as usize % bufs);
                 let at = next() % max_off;
-                let len = if next() % 20 == 0 { 0 } else { 1 + (next() % 16) };
+                let len = if dense { 32 + next() % 3 } else if next() % 20 == 0 { 0 } else { 1 + (next() % 16) };
                 case.push((to, at, len));
             }
             let expected = copy_runs_ref(&case);

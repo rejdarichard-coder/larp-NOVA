@@ -15753,6 +15753,17 @@ mod rne_tests {
     }
 
     #[test]
+    #[ignore = "exhaustive CPU check, run with --release"]
+    fn exhaustive_half_rounding() {
+        for x in 0..=u32::MAX {
+            let want = bit_path(x);
+            for ftz in [false, true] {
+                assert_eq!(f16_bits_rne_model(x, ftz), want, "{x:#010x}, ftz={ftz}");
+            }
+        }
+    }
+
+    #[test]
     fn rounding_in_the_binade_of_c_gives_the_bit_paths_halves() {
         // Every sign, exponent and top 7 mantissa bits, with the low 16 bits at each
         // multiple of 0x1000 and its neighbours: every f16 tie and its two sides in the

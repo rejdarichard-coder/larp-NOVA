@@ -97,3 +97,15 @@ and ExzoTikStyle, [ee001067](https://github.com/larpcity/larp/commit/ee001067)
 by gaoxin and xinxin, [af15a7e6a](https://github.com/larpcity/larp/commit/af15a7e6a)
 and [15b2254a8](https://github.com/larpcity/larp/commit/15b2254a8) by Anon0ne,
 and [13d9b4f15](https://github.com/larpcity/larp/commit/13d9b4f15) by o w s.
+
+### Repeat the CPU checks
+
+From the repository root with Rust 1.98.1 and e59e1d6 in local git history,
+run `python tools/bench_copy_plan.py`. Each line gives baseline and candidate
+median nanoseconds per plan over 13 alternating rounds. The benchmark checks
+equal output first. All cases have 2,048 synthetic copies except small (8).
+It excludes D3D execution, the driver, and frame generation. Small differences
+can vary with host load. Run `cargo test --release --locked -p larp-shader
+--lib exhaustive_half_rounding -- --ignored` to compare every f32 bit pattern
+in the CPU models with flushing on and off. The Windows GPU test separately
+checks the emitted shader on available SM 6.6 devices.
