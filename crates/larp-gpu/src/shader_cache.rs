@@ -411,6 +411,7 @@ struct Translate<F> {
     id: &'static str,
     translate: F,
     ran: AtomicBool,
+    fresh: Option<OnceLock<HostShader>>,
 }
 
 impl<F: Fn(&[u8]) -> Result<HostShader, String> + Send + Sync> Converter for Translate<F> {
@@ -425,7 +426,11 @@ impl<F: Fn(&[u8]) -> Result<HostShader, String> + Send + Sync> Converter for Tra
         self.ran.store(true, Ordering::Relaxed);
         let shader = (self.translate)(&input[KEYED..]).map_err(anyhow::Error::msg)?;
         let _zone = larp_tracy::zone!("shader cache: encode");
-        Ok(encode(&shader))
+        let bytes = encode(&shader);
+        if let Some(slot) = &self.fresh {
+            let _ = slot.set(shader);
+        }
+        Ok(bytes)
     }
 }
 
@@ -451,17 +456,31 @@ fn cached(
     // Global switches are in host_values. Compute both AMD flags alongside
     // the rules digest instead of reparsing and hashing DXBC for each one.
     let (rules, per_program) = larp_shader::emit::cache_rules(container);
-    let input = [&build[..], &[u8::from(wave32)], &[u8::from(diagnostics)], &rules[..], &[per_program], container].concat();
-    debug_assert_eq!(input.len(), KEYED + container.len());
-    let converter = Translate {
+    static DIRECT: OnceLock<bool> = OnceLock::new();
+    let direct = crate::nova_next::enabled("LARP_NEXT_CACHE_HANDOFF", &DIRECT);
+    let flags = [u8::from(wave32), u8::from(diagnostics)];
+    let program = [per_program];
+    let parts = [&build[..], &flags[..], &rules[..], &program[..], container];
+    debug_assert_eq!(parts[..4].iter().map(|s| s.len()).sum::<usize>(), KEYED);
+    let flat = (!direct).then(|| parts.concat());
+    let mut converter = Translate {
         id,
         translate,
         ran: AtomicBool::new(false),
+        fresh: direct.then(OnceLock::new),
     };
     for _ in 0..2 {
-        let path = cache
-            .get_or_convert(&converter, &input)
-            .map_err(|e| format!("{e:#}"))?;
+        let path = match &flat {
+            Some(input) => cache.get_or_convert(&converter, input),
+            None => cache.get_or_convert_parts(&converter, &parts),
+        }.map_err(|e| format!("{e:#}"))?;
+        // Publication succeeded. The converter belongs to this request
+        // alone. On a miss reuse its exact result without a disk roundtrip.
+        if let Some(shader) = converter.fresh.as_mut().and_then(OnceLock::take) {
+            MISSES.fetch_add(1, Ordering::Relaxed);
+            tracing::trace!(path = %path.display(), "shader cache: translated and cached");
+            return Ok(shader);
+        }
         let bytes = {
             let _zone = larp_tracy::zone!("shader cache: read");
             std::fs::read(&path).ok()
@@ -748,4 +767,28 @@ mod tests {
         assert_eq!(due[..3], [10, 1010, 2010]);
         assert_eq!(*due.last().unwrap(), 15_010);
     }
+}
+
+#[test]
+fn nova_cache_handoff_matches_serialized_shader() {
+    let shader = HostShader {
+        stage: HwStage::Cs, dxil: vec![42; 4097],
+        user_data: vec![], samplers: vec![], static_samplers: vec![],
+        root_cbvs: vec![1], root_srvs: vec![2], root_uavs: vec![3],
+        root_indexed_views: vec![], half_views: vec![(4, 5)], half_accesses: 2,
+        lds_meetings: [7, 8], constant_reads: vec![(1, 2, 3, 4)], slot_views: vec![(2, 7)],
+    };
+    let mut converter = Translate {
+        id: "nova.test", ran: AtomicBool::new(false), fresh: Some(OnceLock::new()),
+        translate: |input: &[u8]| -> Result<HostShader, String> {
+            assert_eq!(input, b"container");
+            Ok(shader.clone())
+        },
+    };
+    let mut input = vec![0; KEYED];
+    input.extend(b"container");
+    let encoded = converter.convert(&input).unwrap();
+    assert_eq!(converter.fresh.as_mut().unwrap().take(), Some(shader.clone()));
+    assert_eq!(decode(&encoded), Some(shader));
+    assert!(decode(&encoded[..encoded.len() - 1]).is_none());
 }

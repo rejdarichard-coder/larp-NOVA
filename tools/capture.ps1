@@ -34,6 +34,7 @@ $build = Join-Path $PSScriptRoot '..\NOVA-BUILD.txt'
     "Root cache=$env:LARP_NEXT_ROOT_CACHE"
     "Lighting=$env:LARP_NEXT_LIGHTING makers=$env:LARP_NEXT_MAKERS"
     "Legacy product=$env:LARP_NEXT_LEGACY"
+    "Direct cache handoff=$env:LARP_NEXT_CACHE_HANDOFF"
     "Packed data align=$env:LARP_NEXT_ALIGN permute=$env:LARP_NEXT_PERMUTE"
     "Vector extract=$env:LARP_NEXT_EXTRACT insert=$env:LARP_NEXT_INSERT"
     "Normalized buffers SNORM=$env:LARP_NEXT_SNORM UNORM=$env:LARP_NEXT_UNORM"

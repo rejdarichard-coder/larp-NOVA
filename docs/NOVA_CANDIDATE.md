@@ -468,3 +468,20 @@ and included in shader cache keys. Set either to '0' and restart to disable.
 Warm each build separately. Compare the same traversal after fast travel,
 checking texture detail, materials and long frames. Use Next 14 as baseline.
 No performance or hardware stability result is assumed.
+
+## Next 16 — shader cache handoff
+
+With LARP_NEXT_CACHE_HANDOFF enabled, Radeon shader lookups feed the
+build, wave mode, diagnostics, rules, per-program byte and container
+directly to BLAKE3 in their existing order. A hit skips building a second
+copy of the entire input. The disk entry is still decoded and checked.
+On a miss the request retains its own freshly translated shader only
+through the synchronous write and rename, then returns it directly. No
+background queue or unbounded memory cache is added. Disk publication
+errors still propagate. The on-disk format and key construction stay the
+same. Source-based invalidation can still cause a cold first launch.
+
+Set LARP_NEXT_CACHE_HANDOFF to '0' in bin/nova.ps1 and restart to restore
+the flat input and read-back path. Compare cold start and repeat launches
+separately. This is a compilation change with no assumed steady-state FPS
+gain.

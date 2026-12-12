@@ -53,6 +53,8 @@ jobs:
 
           cargo test --locked --release -p larp-gpu --lib nova_ -- --include-ignored
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --locked --release -p larp-pipeline --lib nova_
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo test --locked --release -p larp-gpu --lib keyed_by_revisions_only
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
