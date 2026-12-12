@@ -34,6 +34,13 @@ def package(base, sdk, destination):
             if name == "bin/launch.ps1":
                 marker = b"$env:LARP_CACHE_DIR ="
                 data = replace_once(data, marker, b". (Join-Path $bin 'nova.ps1')\r\n" + marker)
+                end = b'Write-Host "exit $($p.ExitCode)"'
+                data = replace_once(data, end, (
+                    b"if ($env:LARP_CARD_TIMES -eq '1') {\r\n"
+                    b"    try { & (Join-Path $bin 'capture.ps1') -LogPath $log }\r\n"
+                    b"    catch { Write-Warning $_ }\r\n"
+                    b"}\r\n" + end
+                ))
             if name == "options.ini":
                 for old, new in [(b"xess_fg = off", b"xess_fg = 2"),
                                  (b"game_taa = auto", b"game_taa = keep"),
@@ -44,6 +51,15 @@ def package(base, sdk, destination):
             out.writestr("bin/xess/" + Path(name).name, intel.read(name))
         out.write(binary, "bin/larp.exe")
         out.write("tools/nova.ps1", "bin/nova.ps1")
+        out.write("tools/capture.ps1", "bin/capture.ps1")
+        out.write("tools/profile.cmd", "profile.cmd")
+        for folder in (shaders, shaders / "uncapped"):
+            for name in ("456f02b52910aabc.pixel.dxil", "2dc364df5d3278b8.compute.dxil"):
+                variant = folder / "nova" / name
+                data = variant.read_bytes()
+                if not data.startswith(b"DXBC") or data == (folder / name).read_bytes():
+                    raise ValueError(f"Missing or unchanged variant: {variant}")
+                out.write(variant, variant.relative_to("target"))
         for src in Path("shaders/replace").iterdir():
             if src.suffix in (".hlsl", ".views", ".interface"):
                 for folder in (shaders, shaders / "uncapped"):

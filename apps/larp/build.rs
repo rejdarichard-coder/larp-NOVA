@@ -120,6 +120,7 @@ fn compile(
     to: &Path,
     profile: &str,
     heap_size: u32,
+    fast: bool,
 ) -> Result<(), String> {
     let part = to.with_extension("dxil.part");
     let generated = to.with_extension("generated.hlsl");
@@ -131,7 +132,11 @@ fn compile(
     let source = format!("#include \"view_heap_layout.hlsli\"\n{source}");
     std::fs::write(&generated, source).map_err(|e| format!("{}: {e}", generated.display()))?;
     let heap_define = format!("LARP_VIEW_HEAP_SIZE={heap_size}u");
-    let run = Command::new(dxc)
+    let mut compiler = Command::new(dxc);
+    if fast {
+        compiler.args(["-D", "NOVA_FAST=1"]);
+    }
+    let run = compiler
         .args(["-nologo", "-T", profile, "-E", "main", "-HV", "2021", "-O3", "-Qstrip_reflect", "-D"])
         .arg(&heap_define)
         .arg("-I")
@@ -202,11 +207,18 @@ fn replacements() {
         }
         let newest = [source_time, include, script_time].into_iter().flatten().max();
         for (dir, heap_size) in [(&out, PORTABLE_HEAP), (&uncapped, UNCAPPED_HEAP)] {
-            let to = dir.join(format!("{name}.dxil"));
-            let current = modified(&to).zip(newest).is_some_and(|(made, required)| made >= required);
-            if !current {
-                if let Err(e) = compile(compiler.get_or_insert_with(dxc), path, &sources, &to, profile, heap_size) {
-                    failed.push(e);
+            for fast in [false, true] {
+                if fast && !matches!(name, "456f02b52910aabc.pixel" | "2dc364df5d3278b8.compute") {
+                    continue;
+                }
+                let folder = if fast { dir.join("nova") } else { dir.clone() };
+                std::fs::create_dir_all(&folder).unwrap_or_else(|e| panic!("{}: {e}", folder.display()));
+                let to = folder.join(format!("{name}.dxil"));
+                let current = modified(&to).zip(newest).is_some_and(|(made, required)| made >= required);
+                if !current {
+                    if let Err(e) = compile(compiler.get_or_insert_with(dxc), path, &sources, &to, profile, heap_size, fast) {
+                        failed.push(e);
+                    }
                 }
             }
         }

@@ -237,6 +237,29 @@ fn folder() -> Result<PathBuf, String> {
     })
 }
 
+fn nova_switch(name: &str) -> Option<&'static str> {
+    match name {
+        "456f02b52910aabc.pixel.dxil" => Some("LARP_DOF_BATCH"),
+        "2dc364df5d3278b8.compute.dxil" => Some("LARP_GI_FAST"),
+        _ => None,
+    }
+}
+
+// Select the bytecode before loading either heap layout. A partial install
+// falls back to the original pair, never to the wrong heap size.
+fn nova_folder(dir: &Path, name: &str) -> &'static str {
+    if let Some(switch) = nova_switch(name)
+        && std::env::var(switch).is_ok_and(|v| v == "1")
+    {
+        if dir.join("nova").join(name).is_file() && dir.join("uncapped/nova").join(name).is_file() {
+            tracing::info!(switch, name, "NOVA shader variant selected");
+            return "nova";
+        }
+        tracing::warn!(switch, name, "NOVA shader pair incomplete, keeping original replacements");
+    }
+    ""
+}
+
 fn read(dir: &Path) -> Result<HashMap<(String, &'static str), File>, String> {
     let mut files = HashMap::new();
     let mut refused = 0u64;
@@ -249,9 +272,12 @@ fn read(dir: &Path) -> Result<HashMap<(String, &'static str), File>, String> {
     let (interfaces, paths): (Vec<PathBuf>, Vec<PathBuf>) =
         paths.into_iter().partition(|p| p.extension().is_some_and(|e| e == "interface"));
     for path in paths {
-        match load(&path) {
+        let name = path.file_name().unwrap_or_default();
+        let variant = nova_folder(dir, name.to_str().unwrap_or_default());
+        let selected = dir.join(variant).join(name);
+        match load(&selected) {
             Ok((key, mut file)) => {
-                let wide_path = dir.join("uncapped").join(path.file_name().unwrap_or_default());
+                let wide_path = dir.join("uncapped").join(variant).join(name);
                 if wide_path.is_file() {
                     match load(&wide_path) {
                         Ok((wide_key, wide)) if wide_key == key && wide.bindings == file.bindings => {
@@ -275,7 +301,7 @@ fn read(dir: &Path) -> Result<HashMap<(String, &'static str), File>, String> {
             }
             Err(why) => {
                 refused += 1;
-                tracing::warn!(file = %path.display(), "shader replacement refused: {why}; the translation is used");
+                tracing::warn!(file = %selected.display(), "shader replacement refused: {why}; the translation is used");
             }
         }
     }
@@ -923,6 +949,36 @@ pub(crate) fn report() {
 mod folder_tests {
     use super::folders;
     use std::path::Path;
+
+    #[test]
+    #[ignore = "requires cargo build -p larp with DXC"]
+    fn nova_compiled_pairs_preserve_bindings() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/shader-replace");
+        for name in ["456f02b52910aabc.pixel.dxil", "2dc364df5d3278b8.compute.dxil"] {
+            let mut previous = None;
+            for dir in [root.clone(), root.join("uncapped")] {
+                let (key, original) = super::load(&dir.join(name)).unwrap();
+                let (new_key, fast) = super::load(&dir.join("nova").join(name)).unwrap();
+                assert_eq!(key, new_key);
+                assert!(original.bindings == fast.bindings);
+                assert!(original.bytes != fast.bytes);
+                assert!(!fast.digest_set);
+                if let Some(portable) = previous {
+                    assert!(portable != fast.bytes);
+                }
+                previous = Some(fast.bytes);
+            }
+        }
+    }
+
+    #[test]
+    fn nova_variants_are_stage_scoped() {
+        use super::nova_switch;
+        assert_eq!(nova_switch("456f02b52910aabc.pixel.dxil"), Some("LARP_DOF_BATCH"));
+        assert_eq!(nova_switch("2dc364df5d3278b8.compute.dxil"), Some("LARP_GI_FAST"));
+        assert_eq!(nova_switch("456f02b52910aabc.vertex.dxil"), None);
+        assert_eq!(nova_switch("2dc364df5d3278b8.compute.views"), None);
+    }
 
     #[test]
     fn experimental_shader_replacements_are_opt_in_and_hash_scoped() {

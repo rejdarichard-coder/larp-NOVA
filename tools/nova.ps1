@@ -9,3 +9,11 @@ $env:LARP_TEX_BLOCK_MB = '16'
 $env:LARP_COMPACT_HALF = '1'
 $env:LARP_REFLECTION_RCP = '1'
 $env:LARP_SCRATCH_MID = '1'
+$env:LARP_DOF_BATCH = '1'
+$env:LARP_GI_FAST = '1'
+
+# launch.ps1 clears LARP_* before this file runs. Only the diagnostic
+# launcher sets NOVA_PROFILE for its own process tree.
+if ($env:NOVA_PROFILE -eq '1') {
+    $env:LARP_CARD_TIMES = '1'
+}

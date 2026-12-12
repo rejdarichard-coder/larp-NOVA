@@ -517,6 +517,13 @@ void main(uint3 gid : SV_GroupID, uint3 gtid : SV_GroupThreadID)
                    select(k == 1u, topWeight.y,
                    select(k == 2u, topWeight.z,
                    select(k == 3u, topWeight.w, 0.0f))));
+#ifdef NOVA_FAST
+        // The strict minimum search fills zero-weight slots in index order.
+        // Once the next slot is vacant, no later slot can be occupied.
+        // Leave the fallback iteration intact when no contribution was added.
+        if (pw == 0.0f && shWSum > 0.0f)
+            break;
+#endif
         bool active = select(isFallback, shWSum == 0.0f, (pw > 0.0f) & (pid != -1));
         if (active)
         {
@@ -704,11 +711,19 @@ void main(uint3 gid : SV_GroupID, uint3 gtid : SV_GroupThreadID)
             float2 uv0 = mad(8.0f * clamp(octUV * res0, 0.5f, res0 - 0.5f), 1.0f / res0, tileXY) * invAtlasSize;
             float3 s0rgb = probeAtlasTex.SampleLevel(s0, uv0, mip0).xyz;
 
-            float res1 = (float)(8u >> ((uint)mip1 & 31u));
-            float2 uv1 = mad(8.0f * clamp(octUV * res1, 0.5f, res1 - 0.5f), 1.0f / res1, tileXY) * invAtlasSize;
-            float3 s1rgb = probeAtlasTex.SampleLevel(s0, uv1, mip1).xyz;
-
-            float3 specRGB = lerp(s0rgb, s1rgb, mipFrac);
+            // Mip zero and the upper LOD clamp are common exact endpoints.
+            // Fractional LODs still use both original, independently clamped UVs.
+            float3 specRGB = s0rgb;
+#ifdef NOVA_FAST
+            [branch]
+            if (mipFrac != 0.0f)
+#endif
+            {
+                float res1 = (float)(8u >> ((uint)mip1 & 31u));
+                float2 uv1 = mad(8.0f * clamp(octUV * res1, 0.5f, res1 - 0.5f), 1.0f / res1, tileXY) * invAtlasSize;
+                float3 s1rgb = probeAtlasTex.SampleLevel(s0, uv1, mip1).xyz;
+                specRGB = lerp(s0rgb, s1rgb, mipFrac);
+            }
             if (sp == 0u)
             {
                 float x     = min(10.0f, 0.0199999996f * linearZ);

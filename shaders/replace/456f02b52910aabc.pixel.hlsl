@@ -44,9 +44,8 @@ uint table_word(uint table_base, uint byte_off)
     return t_tables.Load(((table_base + byte_off) >> 5u) << 2u);
 }
 
-ByteAddressBuffer open_cbv(uint table_base, uint byte_off, out uint base_off)
+ByteAddressBuffer open_cbv_word(uint w, out uint base_off)
 {
-    uint w = table_word(table_base, byte_off);
     bool hi = (w >> 31u) != 0u;
     base_off = hi ? (w << 4u) : 0u;
     uint slot = min(hi ? HEAP_VIEW_SLOT : w, NULL_VIEW_SLOT);
@@ -83,7 +82,14 @@ float4 main(PSInput input) : SV_Target0
     const float2 uv = input.uv;
 
     // Sample pre-pass CoC texture (table B + 0x60, s0 linear clamp).
+#ifdef NOVA_FAST
+    // Adjacent 32-byte descriptors occupy consecutive 4-byte entries.
+    // Read the bokeh index with the CoC index, but still defer the texture taps.
+    uint2 images = t_tables.Load2(((tabB + 64u) >> 5u) << 2u);
+    Texture2D<float4> cocTex = ResourceDescriptorHeap[min(images.y, NULL_VIEW_SLOT)];
+#else
     Texture2D<float4> cocTex = ResourceDescriptorHeap[min(table_word(tabB, 96u), NULL_VIEW_SLOT)];
+#endif
     float cocBias = cocTex.SampleLevel(s0, uv, 0.0f).x - 1.0f;
 
     // Win 1A: Whenever |cocBias| <= 0.5, |min(cocBias, |physCoc|)| <= 0.5 is guaranteed for all
@@ -98,7 +104,12 @@ float4 main(PSInput input) : SV_Target0
 
     // Open DoF constant buffer (table B + 0xc0).
     uint cb1Base;
-    ByteAddressBuffer cb1 = open_cbv(tabB, 192u, cb1Base);
+#ifdef NOVA_FAST
+    uint3 lensViews = t_tables.Load3(((tabB + 160u) >> 5u) << 2u);
+    ByteAddressBuffer cb1 = open_cbv_word(lensViews.y, cb1Base);
+#else
+    ByteAddressBuffer cb1 = open_cbv_word(table_word(tabB, 192u), cb1Base);
+#endif
 
     float alpha;
     float3 dofParams = float3(0.0f, 0.0f, 0.0f);
@@ -129,7 +140,11 @@ float4 main(PSInput input) : SV_Target0
             return float4(0.0f, 0.0f, 0.0f, 0.0f);
         }
 
+#ifdef NOVA_FAST
+        Texture2D<float4> depthTex = ResourceDescriptorHeap[min(lensViews.x, NULL_VIEW_SLOT)];
+#else
         Texture2D<float4> depthTex = ResourceDescriptorHeap[min(table_word(tabB, 160u), NULL_VIEW_SLOT)];
+#endif
         float rawDepth = depthTex.SampleLevel(s1, uv, 0.0f).x;
 
         float2 depthProj = asfloat(cb1.Load2(min(cb1Base + 8u, RAW_MAX_OFFSET)));
@@ -212,7 +227,11 @@ float4 main(PSInput input) : SV_Target0
 
     // Open CBV2 (table B + 0xe0): bokeh dimensions (and jitter params when active).
     uint cb2Base;
-    ByteAddressBuffer cb2 = open_cbv(tabB, 224u, cb2Base);
+#ifdef NOVA_FAST
+    ByteAddressBuffer cb2 = open_cbv_word(lensViews.z, cb2Base);
+#else
+    ByteAddressBuffer cb2 = open_cbv_word(table_word(tabB, 224u), cb2Base);
+#endif
     float4 bokehSizeInfo = asfloat(cb2.Load4(min(cb2Base, RAW_MAX_OFFSET))); // .xy = invSize, .zw = size
 
     // Win 1D: Check uniform jitterScale == 0 before computing maxCoc or touching dofBuf/blue-noise.
@@ -298,7 +317,11 @@ float4 main(PSInput input) : SV_Target0
     float2 uv0 = invBokehSize * mad(p1, rcp(sum0), tc - 0.5f);
     float2 uv1 = invBokehSize * mad(f3, rcp(sum1), tc + 1.5f);
 
+#ifdef NOVA_FAST
+    Texture2D<float4> bokehTex = ResourceDescriptorHeap[min(images.x, NULL_VIEW_SLOT)];
+#else
     Texture2D<float4> bokehTex = ResourceDescriptorHeap[min(table_word(tabB, 64u), NULL_VIEW_SLOT)];
+#endif
     float3 c00 = bokehTex.SampleLevel(s2, float2(uv0.x, uv0.y), 0.0f).rgb;
     float3 c01 = bokehTex.SampleLevel(s2, float2(uv0.x, uv1.y), 0.0f).rgb;
     float3 c10 = bokehTex.SampleLevel(s2, float2(uv1.x, uv0.y), 0.0f).rgb;

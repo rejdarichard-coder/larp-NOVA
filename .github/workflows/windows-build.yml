@@ -49,7 +49,7 @@ jobs:
           cargo test --locked --release -p larp-gpu --lib texture_heap_block_size_defaults_and_clamps_to_supported_range
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-          cargo test --locked --release -p larp-gpu --lib nova_scratch_growth
+          cargo test --locked --release -p larp-gpu --lib nova_ -- --include-ignored
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo test --locked --release -p larp-gpu --lib keyed_by_revisions_only
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
@@ -62,6 +62,23 @@ jobs:
         run: |
           cargo test --locked --release -p larp-shader --lib -- compact_half_matches rcp_tests nova_
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Verify diagnostic capture and normal launch defaults
+        shell: powershell
+        run: |
+          $bin = New-Item -Type Directory "$env:RUNNER_TEMP/test-capture"
+          Copy-Item tools/capture.ps1 $bin
+          'test build' | Set-Content "$env:RUNNER_TEMP/NOVA-BUILD.txt"
+          . ./tools/nova.ps1
+          if ($env:LARP_CARD_TIMES) { throw 'Profiling active on normal launch' }
+          $env:NOVA_PROFILE = '1'
+          . ./tools/nova.ps1
+          if ($env:LARP_CARD_TIMES -ne '1') { throw 'Profiling not enabled' }
+          $log = Join-Path $bin 'play.log'
+          @('unrelated', "the card's time by what ran (LARP_CARD_TIMES), per frame over 123 frames") | Set-Content $log
+          & "$bin/capture.ps1" -LogPath $log
+          $result = Get-Content "$bin/nova-gpu-*.txt" -Raw
+          if (!$result -or $result -notmatch '123 frames' -or $result -match 'unrelated') { throw 'Capture filter failed' }
 
       - name: Assemble and verify Windows candidate
         shell: pwsh
