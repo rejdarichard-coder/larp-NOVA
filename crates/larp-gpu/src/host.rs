@@ -13784,7 +13784,11 @@ impl Host {
             // submission made of it below (`crate::cardzones::layer`).
             crate::cardzones::layer(list, false, "layer: the present's copy");
             let reads = if whole { crate::barriers::ACCESS_COPY_SOURCE } else { crate::barriers::ACCESS_SHADER_RESOURCE };
-            let (mut read, mut unread) = crate::barriers::bracket(shown, reads);
+            static BATCH: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+            let tag_whole = whole && crate::xefg::presents();
+            let batch = tag_whole && crate::nova_next::enabled("LARP_NEXT_FG_BATCH", &BATCH)
+                && over.iter().all(|plane| &plane.0.texture != texture);
+            let (mut read, mut unread) = crate::barriers::bracket_for_present(shown, reads, batch);
             for plane in &over {
                 let (there, from) = crate::barriers::bracket(plane.0, crate::barriers::ACCESS_SHADER_RESOURCE);
                 read.extend(there);
@@ -13793,10 +13797,10 @@ impl Host {
             crate::barriers::record_textures(list, &read);
             // Intel's swap chain is told the HUD-less picture's state as a legacy one (COPY_SOURCE) and moves it with
             // legacy barriers from that state and back, so the picture must be in exactly the COPY_SOURCE layout:
-            // `read` leaves subresources whose layout merely allows a copy (COMMON, GENERIC_READ, the direct queue's)
+            // Without batching, `read` leaves subresources whose layout merely allows a copy (COMMON, GENERIC_READ, the direct queue's)
             // where they are, and a legacy barrier from a state the texture is not in is undefined (on AMD it can
             // leave compression metadata wrong). Taken there for the tag and back with `unread`.
-            let exact: Vec<[crate::barriers::Texture; 2]> = if whole && crate::xefg::presents() {
+            let exact: Vec<[crate::barriers::Texture; 2]> = if tag_whole && !batch {
                 shown
                     .layouts()
                     .into_iter()
@@ -13856,12 +13860,17 @@ impl Host {
                     }
                 })
                 .flatten();
-            if state != D3D12_RESOURCE_STATE_COPY_DEST {
+            // Only the panel upload requires COPY_DEST after drawing.
+            // Capture may have left the back buffer in COPY_SOURCE instead.
+            static DIRECT: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+            let panel = crate::overlay::shown();
+            let direct = crate::nova_next::enabled("LARP_NEXT_DIRECT_PRESENT", &DIRECT);
+            if needs_panel_transition(state, panel, direct) {
                 to(&mut state, D3D12_RESOURCE_STATE_COPY_DEST);
             }
             // The layer's panel over the frame, if one shows.
             let overlay =
-                if crate::overlay::shown() { crate::overlay::record(self, list, &back, format, width, height) } else { None };
+                if panel { crate::overlay::record(self, list, &back, format, width, height) } else { None };
             #[cfg(feature = "diagnostics")]
             let probe = if slot.is_some() { None } else { crate::capture::probe(&self.device, list, texture) };
             // Diagnostics: rows for the pass recorder's flash detector.
@@ -13871,7 +13880,7 @@ impl Host {
                 crate::barriers::record_textures(list, &exact.iter().map(|b| b[1]).collect::<Vec<_>>());
             }
             crate::barriers::record_textures(list, &unread);
-            list.ResourceBarrier(&[transition(&back, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_PRESENT)]);
+            list.ResourceBarrier(&[transition(&back, state, D3D12_RESOURCE_STATE_PRESENT)]);
             crate::cardzones::layer_close(list);
             copy.close();
             let flown = match slot {
@@ -15207,4 +15216,24 @@ fn nova_early_fence_does_not_create_device() {
     assert!(HOST.get().is_none());
     settle_for_fence();
     assert!(HOST.get().is_none());
+}
+
+fn needs_panel_transition(state: D3D12_RESOURCE_STATES, panel: bool, direct: bool) -> bool {
+    state != D3D12_RESOURCE_STATE_COPY_DEST && (panel || !direct)
+}
+
+#[test]
+fn nova_present_panel_and_capture_states() {
+    for state in [D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_COPY_SOURCE] {
+        for panel in [false, true] {
+            for direct in [false, true] {
+                let change = needs_panel_transition(state, panel, direct);
+                if panel || !direct {
+                    assert_eq!(change, state != D3D12_RESOURCE_STATE_COPY_DEST);
+                } else {
+                    assert!(!change);
+                }
+            }
+        }
+    }
 }

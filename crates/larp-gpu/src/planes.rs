@@ -57,6 +57,11 @@ float3 linear_to_pq(float3 nits) {
     float3 p = pow(y, 0.1593017578125);
     return pow((0.8359375 + 18.8515625 * p) / (1.0 + 18.6875 * p), 78.84375);
 }
+// With a full-size SDR interface the destination pixel identifies one
+// source texel. Preserve premultiplied RGBA and the existing blend state.
+float4 nova_pixel(float4 at : SV_Position) : SV_Target {
+    return plane.Load(int3(int2(at.xy), 0));
+}
 float4 texel(Corner c) : SV_Target {
     float4 col = plane.Sample(stretch, c.uv);
     // flags & 2: SDR UI plane over HDR10 PQ back buffer
@@ -127,7 +132,7 @@ struct Pass {
     step: u32,
     next: AtomicU32,
     root: ID3D12RootSignature,
-    made: Mutex<Vec<(i32, bool, Option<ID3D12PipelineState>)>>,
+    made: Mutex<Vec<(i32, bool, bool, Option<ID3D12PipelineState>)>>,
 }
 
 // SAFETY: D3D12 objects are free-threaded.
@@ -225,26 +230,32 @@ impl Pass {
 
     /// The pipeline that draws into a target of `format`, blending over it
     /// (`blend`) or not.
-    fn pipeline(&self, device: &ID3D12Device, format: DXGI_FORMAT, blend: bool) -> Option<ID3D12PipelineState> {
+    fn pipeline(&self, device: &ID3D12Device, format: DXGI_FORMAT, blend: bool, exact: bool) -> Option<ID3D12PipelineState> {
         let mut made = self.made.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some((_, _, pipeline)) = made.iter().find(|m| (m.0, m.1) == (format.0, blend)) {
+        if let Some((_, _, _, pipeline)) = made.iter().find(|m| (m.0, m.1, m.2) == (format.0, blend, exact)) {
             return pipeline.clone();
         }
-        let pipeline = match self.make(device, format, blend) {
-            Ok(pipeline) => Some(pipeline),
+        let pipeline = match self.make(device, format, blend, exact) {
+            Ok(pipeline) => {
+                if exact {
+                    tracing::info!(format = format.0, "NOVA using direct texel loads for matching SDR interface planes");
+                }
+                Some(pipeline)
+            }
             Err(e) => {
-                tracing::warn!(error = %e, format = format.0, blend, "present planes: no pipeline to draw one, it is not shown");
+                tracing::warn!(error = %e, format = format.0, blend, exact, "present plane pipeline unavailable");
                 None
             }
         };
-        made.push((format.0, blend, pipeline.clone()));
+        made.push((format.0, blend, exact, pipeline.clone()));
         pipeline
     }
 
-    fn make(&self, device: &ID3D12Device, format: DXGI_FORMAT, blend: bool) -> windows::core::Result<ID3D12PipelineState> {
+    fn make(&self, device: &ID3D12Device, format: DXGI_FORMAT, blend: bool, exact: bool) -> windows::core::Result<ID3D12PipelineState> {
         use windows::core::s;
         let vs = crate::host::compile(SOURCE, s!("corner"), s!("vs_5_1"))?;
-        let ps = crate::host::compile(SOURCE, s!("texel"), s!("ps_5_1"))?;
+        let entry = if exact { s!("nova_pixel") } else { s!("texel") };
+        let ps = crate::host::compile(SOURCE, entry, s!("ps_5_1"))?;
         let code = |bytes: &[u8]| D3D12_SHADER_BYTECODE { pShaderBytecode: bytes.as_ptr().cast(), BytecodeLength: bytes.len() };
         let mut blending = D3D12_BLEND_DESC::default();
         blending.RenderTarget[0] = D3D12_RENDER_TARGET_BLEND_DESC {
@@ -364,7 +375,15 @@ pub(crate) fn record_to(
     viewport: Option<D3D12_VIEWPORT>,
 ) -> bool {
     let Some(pass) = pass(&host.device) else { return false };
-    let Some(pipeline) = pass.pipeline(&host.device, format, blend) else { return false };
+    let hdr = crate::hdr::hdr_active();
+    static PIXELS: OnceLock<bool> = OnceLock::new();
+    let exact = blend && !hdr && viewport.is_none()
+        && crate::nova_next::enabled("LARP_NEXT_UI_LOAD", &PIXELS)
+        // SAFETY: the plane is live through descriptor creation below.
+        && exact_size(size, &unsafe { plane.GetDesc() });
+    let pipeline = pass.pipeline(&host.device, format, blend, exact)
+        .or_else(|| if exact { pass.pipeline(&host.device, format, blend, false) } else { None });
+    let Some(pipeline) = pipeline else { return false };
     let slot = pass.next.fetch_add(1, Ordering::Relaxed) % VIEWS;
     let view = D3D12_SHADER_RESOURCE_VIEW_DESC {
         Format: viewed,
@@ -385,7 +404,6 @@ pub(crate) fn record_to(
         list.SetGraphicsRootSignature(&pass.root);
         list.SetPipelineState(&pipeline);
         list.SetGraphicsRootDescriptorTable(0, gpu);
-        let hdr = crate::hdr::hdr_active();
         let exposure_mul = if blend { 1.0f32 } else { exposure_ev().exp2() };
         let paper_white = crate::hdr::paper_white();
         let flags: u32 = if hdr && blend {
@@ -435,4 +453,32 @@ mod tests {
         assert_eq!(uw.TopLeftY, 0.0);
         assert!((uw.Width - 2857.67).abs() < 1.0);
     }
+}
+
+fn exact_size(size: [u32; 2], desc: &D3D12_RESOURCE_DESC) -> bool {
+    desc.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE2D
+        && desc.DepthOrArraySize == 1 && desc.SampleDesc.Count == 1
+        && desc.Width == u64::from(size[0]) && desc.Height == size[1]
+}
+
+#[test]
+fn nova_exact_ui_shader_and_extent() {
+    use windows::core::s;
+    for entry in [s!("texel"), s!("nova_pixel")] {
+        assert!(!crate::host::compile(SOURCE, entry, s!("ps_5_1")).unwrap().is_empty());
+    }
+    let mut d = D3D12_RESOURCE_DESC {
+        Dimension: D3D12_RESOURCE_DIMENSION_TEXTURE2D,
+        Width: 3840, Height: 2160, DepthOrArraySize: 1,
+        SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+        ..Default::default()
+    };
+    assert!(exact_size([3840, 2160], &d));
+    assert!(!exact_size([2224, 1248], &d));
+    assert!(!exact_size([3840, 2159], &d));
+    d.SampleDesc.Count = 2;
+    assert!(!exact_size([3840, 2160], &d));
+    d.SampleDesc.Count = 1;
+    d.DepthOrArraySize = 2;
+    assert!(!exact_size([3840, 2160], &d));
 }

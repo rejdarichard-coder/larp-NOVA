@@ -349,10 +349,26 @@ pub(crate) fn resolve_subresource_layout(
 /// no layout (the title's last barrier left it UNDEFINED) is taken from
 /// and back to UNDEFINED with no access, as the specification asks.
 pub(crate) fn bracket(texture: &crate::resource::HostTexture, access: u32) -> (Vec<Texture>, Vec<Texture>) {
+    bracket_for_present(texture, access, false)
+}
+
+fn needs_bracket(layout: u32, access: u32, exact_copy: bool) -> bool {
+    if exact_copy && access == ACCESS_COPY_SOURCE {
+        layout != LAYOUT_COPY_SOURCE
+    } else {
+        !holds(layout, access)
+    }
+}
+
+/// Legacy XeFG barriers require COPY_SOURCE itself even when an enhanced
+/// layout would otherwise permit copying. Snapshot each subresource once.
+pub(crate) fn bracket_for_present(
+    texture: &crate::resource::HostTexture, access: u32, exact_copy: bool,
+) -> (Vec<Texture>, Vec<Texture>) {
     let mut there = Vec::new();
     let mut back = Vec::new();
     for (sub, layout) in texture.layouts() {
-        if holds(layout, access) {
+        if !needs_bracket(layout, access, exact_copy) {
             continue;
         }
         let [to, from] = around(&texture.texture, sub, layout, access);
@@ -1704,5 +1720,19 @@ mod tests {
 
         // Out-of-bounds subresource returns None
         assert_eq!(resolve_subresource_layout(shape, LAYOUT_COMMON, entries, 12), None);
+    }
+}
+
+#[test]
+fn nova_present_brackets_match_two_stage_plan() {
+    for layout in [LAYOUT_COMMON, LAYOUT_GENERIC_READ, LAYOUT_DIRECT_GENERIC_READ,
+                   LAYOUT_COPY_SOURCE, LAYOUT_RENDER_TARGET, LAYOUT_UNORDERED_ACCESS,
+                   LAYOUT_COPY_DEST, LAYOUT_SHADER_RESOURCE, LAYOUT_UNDEFINED] {
+        for access in [ACCESS_COPY_SOURCE, ACCESS_SHADER_RESOURCE] {
+            let ordinary = !holds(layout, access);
+            let extra = access == ACCESS_COPY_SOURCE && !ordinary && layout != LAYOUT_COPY_SOURCE;
+            assert_eq!(needs_bracket(layout, access, false), ordinary);
+            assert_eq!(needs_bracket(layout, access, true), ordinary || extra);
+        }
     }
 }

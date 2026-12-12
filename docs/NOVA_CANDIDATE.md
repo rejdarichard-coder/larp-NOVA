@@ -404,3 +404,26 @@ The launcher enables all three. Set any one to '0' in bin/nova.ps1 and
 restart to restore that path individually. No reduction in render resolution,
 crowd or traffic settings, texture detail or ray count is requested.
 Hardware timing and image comparisons remain outstanding.
+
+## Next 13 — Radeon presentation
+
+The AMD launcher enables three independent options. Set any to '0' in
+bin/nova.ps1 and restart to compare with the corresponding Next 12 path.
+
+* LARP_NEXT_FG_BATCH takes a single layout snapshot of the full-size XeFG
+  HUD-less picture. It includes all exact COPY_SOURCE transitions in the
+  existing read and restore lists. A repeated source in the overlay list
+  retains the old separate barriers. The lifetime and state Intel receives
+  are unchanged.
+* LARP_NEXT_DIRECT_PRESENT transitions the back buffer directly from its
+  current state to PRESENT when no diagnostic panel needs an upload. A
+  visible F9 panel still uses COPY_DEST. Test with F9 both on and off,
+  including saving a frame.
+* LARP_NEXT_UI_LOAD reads one source texel per matching SDR overlay pixel
+  with Load at mip zero. It retains the premultiplied blend state. HDR,
+  scaled planes, aspect viewports and unsupported resource shapes use the
+  standard shader. If pipeline creation fails the standard shader is retried.
+  Look for the direct texel loads line in the log and compare thin HUD text.
+
+These changes do not remove the required back buffer copy, change the
+upscaler or alter the lifetime of XeSS inputs. No Radeon result is assumed.
