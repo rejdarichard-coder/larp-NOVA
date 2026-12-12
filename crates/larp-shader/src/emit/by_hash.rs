@@ -454,8 +454,13 @@ pub const NO_RULES: [u8; 32] = [0; 32];
 /// entry edited, added or removed changes the key of the programs it applies to and of no
 /// other. What an entry's fields mean is this file's and the lowering's code, which are.
 pub fn rules_for(container: &[u8]) -> [u8; 32] {
+    rules_and_hash(container).0
+}
+
+/// Share the validated DXBC extent and digest with the AMD cache flags.
+pub(super) fn rules_and_hash(container: &[u8]) -> ([u8; 32], Option<u64>) {
     let Ok(c) = Container::parse(container) else {
-        return NO_RULES;
+        return (NO_RULES, None);
     };
     let h = hash(&c);
     let mut f = Feed(blake3::Hasher::new());
@@ -536,7 +541,8 @@ pub fn rules_for(container: &[u8]) -> [u8; 32] {
     }
     // (tag 7)
     any |= super::sites::feed(h, &mut f);
-    if any { *f.0.finalize().as_bytes() } else { NO_RULES }
+    let digest = if any { *f.0.finalize().as_bytes() } else { NO_RULES };
+    (digest, Some(h))
 }
 
 /// The encoding [`rules_for`] digests: every number as 8 bytes little-endian, a list with its

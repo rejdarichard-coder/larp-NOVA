@@ -1202,3 +1202,38 @@ impl Module {
         }
     }
 }
+
+#[test]
+fn nova_reuse_respects_stores_and_dominance() {
+    let mut m = Module::default();
+    let ty = m.int(32);
+    let ptr = m.global("scratch", ty, 3);
+    let entry = m.new_block();
+    let left = m.new_block();
+    let right = m.new_block();
+    let join = m.new_block();
+    let cond = m.bool(true);
+    let one = m.i32(1);
+    let two = m.i32(2);
+    m.terminate(entry, Term::CondBr(cond, left, right));
+    for b in [left, right] {
+        m.bin(b, Bin::Add, one, two);
+        m.bin(b, Bin::Add, one, two);
+        m.terminate(b, Term::Br(join));
+    }
+    let a = m.phi(join, ty);
+    let b = m.phi(join, ty);
+    m.set_phi(a, vec![(one, left), (two, right)]);
+    m.set_phi(b, vec![(two, right), (one, left)]);
+    m.load(join, ptr);
+    m.load(join, ptr);
+    m.store(join, ptr, b);
+    m.load(join, ptr);
+    m.terminate(join, Term::Ret);
+    assert!(m.merge(REUSE | LOADS));
+    assert_eq!(m.blocks[left].body.len(), 1);
+    assert_eq!(m.blocks[right].body.len(), 1);
+    assert_eq!(m.blocks[join].phis.len(), 1);
+    assert_eq!(m.blocks[join].body.len(), 3);
+    assert!(!m.merge(REUSE | LOADS));
+}

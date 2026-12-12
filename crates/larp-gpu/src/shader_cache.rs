@@ -396,7 +396,6 @@ fn translation(
             build(),
             larp_shader::emit::host_uses_wave32(),
             larp_shader::emit::differs_by_diagnostics(container),
-            &larp_shader::emit::rules_for(container),
             container,
             translate,
         ),
@@ -446,17 +445,12 @@ fn cached(
     build: &[u8; 32],
     wave32: bool,
     diagnostics: bool,
-    rules: &[u8; 32],
     container: &[u8],
     translate: impl Fn(&[u8]) -> Result<HostShader, String> + Send + Sync,
 ) -> Result<HostShader, String> {
-    // Per-program translation choices share one byte: the learned crash list and AMD
-    // descriptor widening. A change retranslates only the shaders whose form it changes.
-    let learned = larp_shader::emit::learned_takes(container);
-    let widen = larp_shader::emit::amd_widen_takes(container);
-    // Also separate compact rounding when the manifest falls back to source keys.
-    let compact = larp_shader::emit::compact_half_rounding();
-    let per_program = u8::from(learned) | (u8::from(widen) << 1) | (u8::from(compact) << 2);
+    // Global switches are in host_values. Compute both AMD flags alongside
+    // the rules digest instead of reparsing and hashing DXBC for each one.
+    let (rules, per_program) = larp_shader::emit::cache_rules(container);
     let input = [&build[..], &[u8::from(wave32)], &[u8::from(diagnostics)], &rules[..], &[per_program], container].concat();
     debug_assert_eq!(input.len(), KEYED + container.len());
     let converter = Translate {

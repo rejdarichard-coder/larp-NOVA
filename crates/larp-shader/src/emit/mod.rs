@@ -490,34 +490,40 @@ fn learned(hash: u64) -> bool {
     LEARNED_NO_LIVE_QUADS.get().is_some_and(|l| l.binary_search(&hash).is_ok())
 }
 
-/// Whether the container's program is taken by the learned list ([`LEARNED_NO_LIVE_QUADS`])
-/// and by nothing else: for the translation cache, which keys this per program so that a
-/// program learned later costs only its own translation and pipelines.
 /// Whether the host device is an AMD card (`set_host_amd`, when it is made).
 pub fn host_is_amd_now() -> bool {
     lower::host_is_amd()
 }
 
-pub fn learned_takes(container: &[u8]) -> bool {
-    *no_live_quads() == NoLiveQuads::ByHost
-        && lower::host_is_amd()
-        && Container::parse(container).is_ok_and(|c| {
-            let h = by_hash::hash(&c);
-            learned(h) && DEFAULT_NO_LIVE_QUADS.binary_search(&h).is_err()
-        })
+/// Per-program cache material, sharing one parse and one container hash.
+/// Bit 0 selects learned pixel workarounds, bit 1 AMD descriptor widening.
+pub fn cache_rules(container: &[u8]) -> ([u8; 32], u8) {
+    let (rules, hash) = by_hash::rules_and_hash(container);
+    let Some(h) = hash.filter(|_| lower::host_is_amd()) else {
+        return (rules, 0);
+    };
+    let learned = *no_live_quads() == NoLiveQuads::ByHost
+        && learned(h)
+        && DEFAULT_NO_LIVE_QUADS.binary_search(&h).is_err();
+    (rules, u8::from(learned) | (u8::from(lower::amd_widens(h)) << 1))
+}
+
+#[test]
+fn nova_cache_digest_uses_declared_extent_and_rejects_truncation() {
+    let mut bytes = [0u8; 48];
+    bytes[..4].copy_from_slice(b"DXBC");
+    bytes[24] = 32;
+    let (rules, hash) = by_hash::rules_and_hash(&bytes);
+    assert_eq!(hash, Some(by_hash::hash(&Container::parse(&bytes[..32]).unwrap())));
+    bytes[32..].fill(0xab);
+    assert_eq!(by_hash::rules_and_hash(&bytes), (rules, hash));
+    assert_eq!(cache_rules(&bytes[..31]), ([0; 32], 0));
 }
 
 /// Opt in once per process so cache lookup and lowering always agree.
-pub fn compact_half_rounding() -> bool {
+pub(super) fn compact_half_rounding() -> bool {
     static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ENABLED.get_or_init(|| std::env::var("LARP_COMPACT_HALF").is_ok_and(|v| v == "1"))
-}
-
-/// Whether this container's program is selected by the AMD-only descriptor-widening
-/// allowlist. The shader cache keys this one bit per program so changing the list retranslates
-/// only shaders whose emitted control flow actually changes.
-pub fn amd_widen_takes(container: &[u8]) -> bool {
-    lower::host_is_amd() && Container::parse(container).is_ok_and(|c| lower::amd_widens(by_hash::hash(&c)))
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
