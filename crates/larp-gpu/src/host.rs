@@ -1982,10 +1982,11 @@ pub(crate) fn native_16bit_ops() -> bool {
     NATIVE_HALF.get().copied().unwrap_or(false)
 }
 
+static HOST: OnceLock<Option<Host>> = OnceLock::new();
+
 /// The host GPU, created on first use; `None` without one (a run then
 /// behaves as before: nothing executes).
 pub(crate) fn host() -> Option<&'static Host> {
-    static HOST: OnceLock<Option<Host>> = OnceLock::new();
     HOST.get_or_init(|| match create() {
         Ok(host) => Some(host),
         Err(e) => {
@@ -5946,7 +5947,9 @@ pub(crate) fn settle_now(why: usize) {
     if !late() {
         return;
     }
-    let Some(host) = host() else {
+    // Logan, larpcity/larp 88394f664 (GPL-3.0). Before publication
+    // no flight can exist. Do not wait for or initiate device creation.
+    let Some(host) = HOST.get().and_then(Option::as_ref) else {
         return;
     };
     let locking = crate::submitzones::within(crate::submitzones::Kind::Lock);
@@ -15186,4 +15189,22 @@ fn pump() {
             DispatchMessageW(&message);
         }
     }
+}
+
+#[test]
+fn nova_early_fence_does_not_create_device() {
+    // Isolate the global OnceLock from tests that create a device.
+    if std::env::var_os("NOVA_FENCE_CHILD").is_none() {
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .arg("nova_early_fence_does_not_create_device")
+            .env_remove("LARP_GPU_TIMING")
+            .env("NOVA_FENCE_CHILD", "1")
+            .status().unwrap();
+        assert!(status.success());
+        return;
+    }
+    assert!(late());
+    assert!(HOST.get().is_none());
+    settle_for_fence();
+    assert!(HOST.get().is_none());
 }

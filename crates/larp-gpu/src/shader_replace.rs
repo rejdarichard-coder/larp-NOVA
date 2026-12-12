@@ -159,7 +159,7 @@ struct WideFile {
 }
 
 /// The usable files of the folder, or why the folder was not read.
-static FOLDER: OnceLock<Result<HashMap<(String, &'static str), File>, String>> = OnceLock::new();
+static FOLDER: OnceLock<Result<HashMap<([u8; 16], &'static str), File>, String>> = OnceLock::new();
 
 /// Programs replaced; files refused (when the folder was read, or at a
 /// program's first use); files whose program does not translate.
@@ -192,7 +192,8 @@ struct Interface {
 /// The usable file for program `hash` of `stage`.
 fn file(hash: &str, stage: &str) -> Option<&'static File> {
     let stage = STAGES.iter().find(|s| s.0 == stage)?.0;
-    files().get(&(hash.to_owned(), stage))
+    let bytes: [u8; 16] = hash.as_bytes().try_into().ok()?;
+    files().get(&(bytes, stage))
 }
 
 /// Reads the folder, once. Called at the start of `larp run` and
@@ -203,7 +204,7 @@ pub fn open() -> Result<(), String> {
 }
 
 /// The usable files, read by [`open`] at the start.
-fn files() -> &'static HashMap<(String, &'static str), File> {
+fn files() -> &'static HashMap<([u8; 16], &'static str), File> {
     FOLDER.get().and_then(|f| f.as_ref().ok()).expect("shader_replace::open succeeded at the start")
 }
 
@@ -268,7 +269,7 @@ fn nova_folder(dir: &Path, name: &str) -> &'static str {
     ""
 }
 
-fn read(dir: &Path) -> Result<HashMap<(String, &'static str), File>, String> {
+fn read(dir: &Path) -> Result<HashMap<([u8; 16], &'static str), File>, String> {
     let mut files = HashMap::new();
     let mut refused = 0u64;
     let entries = std::fs::read_dir(dir)
@@ -338,7 +339,7 @@ fn read(dir: &Path) -> Result<HashMap<(String, &'static str), File>, String> {
             if !files.contains_key(&key) {
                 return Err(format!(
                     "a declaration of structure views with no usable {}.{}.dxil beside it",
-                    key.0, key.1
+                    String::from_utf8_lossy(&key.0), key.1
                 ));
             }
             let views = views(&path);
@@ -368,7 +369,7 @@ fn read(dir: &Path) -> Result<HashMap<(String, &'static str), File>, String> {
             .and_then(|(hash, stage, _)| {
                 let key = (hash, stage);
                 if !files.contains_key(&key) {
-                    return Err(format!("an interface with no usable {}.{}.dxil beside it", key.0, key.1));
+                    return Err(format!("an interface with no usable {}.{}.dxil beside it", String::from_utf8_lossy(&key.0), key.1));
                 }
                 let interface = read_interface(&path)?;
                 files.get_mut(&key).expect("checked above").interface = Some(interface);
@@ -394,11 +395,13 @@ fn read(dir: &Path) -> Result<HashMap<(String, &'static str), File>, String> {
 
 /// The (hash, stage name, stage) a file of the folder is for, by its name:
 /// `<16 lower-case hex digits>.<stage><suffix>`.
-fn key(name: &str, suffix: &str) -> Option<(String, &'static str, ShaderKind)> {
-    name.strip_suffix(suffix)
-        .and_then(|stem| stem.split_once('.'))
-        .filter(|(hash, _)| hash.len() == 16 && hash.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')))
-        .and_then(|(hash, stage)| STAGES.iter().find(|s| s.0 == stage).map(|s| (hash.to_owned(), s.0, s.1)))
+fn key(name: &str, suffix: &str) -> Option<([u8; 16], &'static str, ShaderKind)> {
+    let (hash, stage) = name.strip_suffix(suffix)?.split_once('.')?;
+    let bytes: [u8; 16] = hash.as_bytes().try_into().ok()?;
+    if !bytes.iter().all(|&b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
+        return None;
+    }
+    STAGES.iter().find(|s| s.0 == stage).map(|s| (bytes, s.0, s.1))
 }
 
 /// The structure views a `.views` file declares: one per line, `<k> <root
@@ -501,7 +504,7 @@ fn read_interface(path: &Path) -> Result<Interface, String> {
 
 /// A file of the folder: its key (hash, stage) and contents, or why it is
 /// refused.
-fn load(path: &Path) -> Result<((String, &'static str), File), String> {
+fn load(path: &Path) -> Result<(([u8; 16], &'static str), File), String> {
     let name = path.file_name().and_then(|n| n.to_str()).unwrap_or_default();
     let Some((hash, stage, kind)) = key(name, ".dxil") else {
         return Err(
@@ -1062,4 +1065,16 @@ mod folder_tests {
             ]
         );
     }
+}
+
+#[test]
+fn nova_shader_keys_keep_exact_hash_and_stage() {
+    let (hash, stage, _) = key("02737aba304c298a.compute.dxil", ".dxil").unwrap();
+    assert_eq!(hash, *b"02737aba304c298a");
+    assert_eq!(stage, "compute");
+    assert_eq!(key("02737aba304c298a.compute.views", ".views").unwrap().0, hash);
+    for bad in ["02737ABA304C298A", "2737aba304c298a", "002737aba304c298a", "02737aba304c298g"] {
+        assert!(key(&format!("{bad}.compute.dxil"), ".dxil").is_none());
+    }
+    assert!(key("02737aba304c298a.invalid.dxil", ".dxil").is_none());
 }

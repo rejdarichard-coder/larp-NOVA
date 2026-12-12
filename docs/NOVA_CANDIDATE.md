@@ -361,3 +361,26 @@ settings change. Source-based cache invalidation remains active, so warm
 each build separately. Use Next 09 to compare cold compilation runs.
 Windows CI checks nested block lengths, tail padding and variable-length
 record boundaries alongside shader execution tests.
+
+## Next 11 — ray ranges, early waits and replacement lookup
+
+The ray translator and seven replacement compute programs clamp negative
+ray starts to positive zero before the range comparison and inline trace.
+NaNs still fail the ordered comparison. The translator keeps the original
+bits in diagnostic samples and builds ray operands on the stack. Check
+reflections and occlusion in motion against Next 10, especially near walls.
+These are correctness changes. The package does not change RT, resolution,
+FSR, frame generation, population or traffic settings.
+
+Early CPU fence waits now check only an already published D3D12 host.
+Replacement shader identifiers use the same 16 lowercase hex digits and
+stage in fixed storage, avoiding a string allocation per lookup. No file
+format changes. Expect a cold shader cache because translator sources changed.
+Use the full Next 10 package for comparison, keeping each build's shaders
+with its executable.
+
+Adapted from larpcity/larp under GPL-3.0, with changes for NOVA on 2026-12-12
+
+* [ExzoTikStyle, translated ray starts](https://github.com/larpcity/larp/commit/67f33f49d)
+* [montesbelosent-cloud, replacement shaders](https://github.com/larpcity/larp/commit/35746f066)
+* [Logan, CPU fence waits](https://github.com/larpcity/larp/commit/88394f664)

@@ -5,7 +5,7 @@
 //! The query of a site without a candidate body, under the instruction's lane guard:
 //!
 //! ```text
-//! ray valid (no NaN among t min, t max, origin, direction; t min <= t max):
+//! ray valid (no NaN among t min, t max, origin, direction; max(0, t min) <= t max):
 //!     q = AllocateRayQuery(flags); TraceRayInline(q, structure, flags, mask, ray)
 //!     while Proceed(q) {}      (triangles only, all opaque: no candidate to look at)
 //!     hit = CommittedStatus(q) == triangle
@@ -165,28 +165,42 @@ impl<'a> Lower<'a> {
         let (slot, dword) = self.rtas_view(site.view)?;
         self.host_word(RootType::Other(USER_RTAS + k), slot, dword);
         let handle = self.s.rtas_handle(SLOT_RTAS + k as u8);
-        let mut bits = Vec::with_capacity(8);
-        for &r in &site.ray {
-            let v = inst.read(Reg::V(r)).ok_or("an unread ray register")?;
-            bits.push(self.i32_of(v)?);
-        }
-        let tmin_bits = match site.tmin {
-            Tmin::Const(f) => self.s.m.i32(f.to_bits()),
+        // Adapted from ExzoTikStyle, larpcity/larp 67f33f49d (GPL-3.0).
+        // Preserve raw register bits for diagnostics. Validate and trace with
+        // the same start in both the triangle and candidate paths.
+        let (raw, start) = match site.tmin {
+            Tmin::Const(f) => {
+                let raw = self.s.m.i32(f.to_bits());
+                let start = if f <= 0.0 { self.s.m.i32(0) } else { raw };
+                (raw, start)
+            }
             Tmin::Reg { reg, .. } => {
                 let v = inst.read(Reg::V(reg)).ok_or("an unread t min register")?;
-                self.i32_of(v)?
+                let raw = self.i32_of(v)?;
+                // Flipping the sign bit maps -0 through -infinity to
+                // 0..=+infinity. Both NaN ranges must survive for OLE.
+                let sign = self.s.m.i32(0x8000_0000);
+                let inf = self.s.m.i32(0x7f80_0000);
+                let zero = self.s.m.i32(0);
+                let flipped = self.s.m.bin(self.cur, Bin::Xor, raw, sign);
+                let clamp = self.s.m.cmp(self.cur, pred::IULE, flipped, inf);
+                (raw, self.s.m.select(self.cur, clamp, zero, raw))
             }
         };
-        bits.push(tmin_bits);
-        let x: Vec<V> = bits.iter().map(|&b| self.as_float(b)).collect();
+        let mut bits = [raw; 7];
+        for (slot, &r) in bits.iter_mut().zip(&site.ray) {
+            let v = inst.read(Reg::V(r)).ok_or("an unread ray register")?;
+            *slot = self.i32_of(v)?;
+        }
+        let x = bits.map(|b| self.as_float(b));
         Ok(Ray {
             handle,
             tmax: x[0],
             origin: [x[1], x[2], x[3]],
             direction: [x[4], x[5], x[6]],
-            tmin: x[7],
+            tmin: self.as_float(start),
             // (as samples keep it: origin, direction, t min, t max)
-            ray: [bits[1], bits[2], bits[3], bits[4], bits[5], bits[6], bits[7], bits[0]],
+            ray: [bits[1], bits[2], bits[3], bits[4], bits[5], bits[6], raw, bits[0]],
         })
     }
 
@@ -527,5 +541,23 @@ impl<'a> Lower<'a> {
         }
         self.s.m.terminate(store, Term::Br(join));
         self.cur = join;
+    }
+}
+
+#[test]
+fn nova_ray_start_preserves_nan_and_rejects_reversed_ranges() {
+    for sign in [0, 0x8000_0000u32] {
+        for exponent in 0..=255 {
+            for fraction in [0, 1, 0x3fffff, 0x400000, 0x7fffff] {
+                let bits = sign | (exponent << 23) | fraction;
+                let raw = f32::from_bits(bits);
+                let start = if bits ^ 0x8000_0000 <= 0x7f80_0000 { 0 } else { bits };
+                let expected = if raw <= 0.0 { 0 } else { bits };
+                assert_eq!(start, expected);
+                for end in [-1.0, 0.0, 1.0, f32::INFINITY, f32::NAN] {
+                    assert_eq!(f32::from_bits(start) <= end, end >= 0.0 && raw <= end);
+                }
+            }
+        }
     }
 }

@@ -1,3 +1,5 @@
+// NOVA Next 11 adapts larpcity/larp 35746f066 (montesbelosent-cloud, GPL-3.0).
+// Clamp negative TraceRayInline starts to +0 before validation. Keep NaNs invalid.
 // 51ada146938b49a2, compute: RaytraceShadows_Shared.
 //
 // The layer's translation of the console program with its query sites as host ray queries (the translator's
@@ -407,7 +409,7 @@ void comp_main()
                 uint _1131 = min(_1130, 999999u);
                 uint _1140 = asuint(asfloat(view_shifts.Load<uint>((min((min(_1130, 2097151u) << 2u), 2147483584u) >> 2u) * 4 + 0)));
                 precise float _1141 = 0.00999999977648258209228515625f * _879;
-                float _1144 = (_879 == 0.0f) ? 0.0f : _1141;
+                float _1144 = (_1141 > 0.0f || isnan(_1141)) ? _1141 : 0.0f;
                 float _1145 = float(_113.x);
                 uint _1146 = 272u + _1140;
                 uint _1155 = 276u + _1140;
