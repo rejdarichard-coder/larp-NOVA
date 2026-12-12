@@ -4,9 +4,11 @@ on:
   push:
     branches:
       - dev/nova-gta6-baseline
+      - dev/nova-next-milestone
   pull_request:
     branches:
       - dev/nova-gta6-baseline
+      - dev/nova-next-milestone
   workflow_dispatch:
 
 concurrency:
@@ -31,33 +33,35 @@ jobs:
           toolchain: 1.98.1
 
       - name: Build release binary
-        run: cargo build --release -p larp
+        run: cargo build --locked --release -p larp
 
       - name: Test descriptor layout and shader path logic
         shell: pwsh
         run: |
-          cargo test --release -p larp-gpu --lib descriptor_heap_layout_matches_portable_and_uncapped_shader_variants
+          cargo test --locked --release -p larp-gpu --lib descriptor_heap_layout_matches_portable_and_uncapped_shader_variants
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cargo test --release -p larp-gpu --lib replacement_folder_search
+          cargo test --locked --release -p larp-gpu --lib replacement_folder_search
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cargo test --release -p larp-gpu --lib experimental_shader_replacements_are_opt_in_and_hash_scoped
+          cargo test --locked --release -p larp-gpu --lib experimental_shader_replacements_are_opt_in_and_hash_scoped
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cargo test --release -p larp-gpu --lib kept_cap_tests
+          cargo test --locked --release -p larp-gpu --lib kept_cap_tests
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cargo test --release -p larp-gpu --lib texture_heap_block_size_defaults_and_clamps_to_supported_range
+          cargo test --locked --release -p larp-gpu --lib texture_heap_block_size_defaults_and_clamps_to_supported_range
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-      - name: Package Windows test payload
+      - name: Test compact half rounding
+        run: cargo test --locked --release -p larp-shader --lib compact_half_matches_guard_and_sticky_bits
+
+      - name: Assemble and verify Windows candidate
         shell: pwsh
         run: |
-          $stage = Join-Path $env:RUNNER_TEMP 'larp-NOVA'
-          New-Item -ItemType Directory -Force (Join-Path $stage 'bin'), (Join-Path $stage 'shader-replace') | Out-Null
-          Copy-Item 'target\release\larp.exe' (Join-Path $stage 'bin\larp.exe') -Force
-          Copy-Item 'target\shader-replace\*' (Join-Path $stage 'shader-replace') -Recurse -Force
-          Copy-Item 'README.md', 'LICENSE' $stage -Force
-          Compress-Archive -Path (Join-Path $stage '*') -DestinationPath (Join-Path $env:RUNNER_TEMP 'larp-NOVA-windows-x64.zip') -Force
+          curl.exe -fL --retry 3 https://github.com/iceboerg00/larp-amd/releases/download/amd-4.6.1/larp-amd-4.6.1.zip -o amd.zip
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          curl.exe -fL --retry 3 https://github.com/intel/xess/releases/download/v3.0.2/XeSS_SDK_3.0.2.zip -o intel.zip
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python tools/package_nova.py amd.zip intel.zip "$env:RUNNER_TEMP/larp-NOVA-windows-x64.zip"
 
-      - name: Upload Windows test payload
+      - name: Upload Windows candidate
         uses: actions/upload-artifact@v4
         with:
           name: larp-NOVA-windows-x64
