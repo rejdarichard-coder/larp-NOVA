@@ -762,6 +762,40 @@ mod gpu {
     }
 
     #[test]
+    fn nova_dynamic_vector_fields() {
+        let was = lower::TEST_HOST_AMD.replace(Some(true));
+        assert_eq!(lower::nova_extract(), std::env::var("LARP_NEXT_EXTRACT").as_deref() == Ok("1"));
+        assert_eq!(lower::nova_insert(), std::env::var("LARP_NEXT_INSERT").as_deref() == Ok("1"));
+        let mut cases = Vec::new();
+        for off in 0..32u32 {
+            for width in 0..32u32 {
+                let value = (0x937a_52c1u32 ^ width.wrapping_mul(0x9e37_79b9)).rotate_left(off);
+                cases.push([value, off | 0xcafe_0000, width | 0xfeed_0020, 0]);
+            }
+        }
+        for op in 0x148u32..=0x14a {
+            // VOP3 v0, v1, v2, v3
+            let shader = build_valu_cs(&[0xd400_0000 | op << 16, 0x101 | 0x102 << 9 | 0x103 << 18]);
+            run_cases(&shader, &cases, |backend, [a, b, d, _], got| {
+                let width = d & 31;
+                let mask = (1u32 << width) - 1;
+                let want = match op {
+                    0x148 => (a >> (b & 31)) & mask,
+                    0x149 if width == 0 => 0,
+                    0x149 => {
+                        let field = (((a as i32) >> (b & 31)) as u32) & mask;
+                        let sign = 1 << (width - 1);
+                        (field ^ sign).wrapping_sub(sign)
+                    }
+                    _ => (a & b) | (!a & d),
+                };
+                assert_eq!(got, want, "{backend} op {op:x} inputs {a:x} {b:x} {d:x}");
+            });
+        }
+        lower::TEST_HOST_AMD.set(was);
+    }
+
+    #[test]
     fn nova_legacy_material_codes_on_amd_path() {
         let was = lower::TEST_HOST_AMD.replace(Some(true));
         if std::env::var("LARP_NEXT_LEGACY").as_deref() == Ok("1") {

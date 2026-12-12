@@ -12511,15 +12511,46 @@ impl<'a> Lower<'a> {
             "v_bfe_u32" | "v_bfe_i32" => {
                 let (a, off, w) = (s(self, 0)?, s(self, 1)?, s(self, 2)?);
                 let w = m31(self, w);
-                self.bfe(a, off, w, name == "v_bfe_i32")
+                let signed = name == "v_bfe_i32";
+                if !nova_extract() {
+                    self.bfe(a, off, w, signed)
+                } else {
+                    // Vector widths are already in 0..32. Scalar BFE can request
+                    // the entire word and must retain the general lowering.
+                    let off = m31(self, off);
+                    let shifted = self.s.m.bin(c, if signed { Bin::AShr } else { Bin::LShr }, a, off);
+                    if signed {
+                        // Shifting left discards all bits outside the field.
+                        // Mask the shift even for the zero-width select arm.
+                        let zero = k(self, 0);
+                        let neg = self.s.m.bin(c, Bin::Sub, zero, w);
+                        let left = m31(self, neg);
+                        let high = self.s.m.bin(c, Bin::Shl, shifted, left);
+                        let extended = self.s.m.bin(c, Bin::AShr, high, left);
+                        let empty = self.s.m.cmp(c, pred::EQ, w, zero);
+                        self.s.m.select(c, empty, zero, extended)
+                    } else {
+                        let one = k(self, 1);
+                        let end = self.s.m.bin(c, Bin::Shl, one, w);
+                        let mask = self.s.m.bin(c, Bin::Sub, end, one);
+                        self.s.m.bin(c, Bin::And, shifted, mask)
+                    }
+                }
             }
             "v_bfi_b32" => {
                 let (m, a, b) = (s(self, 0)?, s(self, 1)?, s(self, 2)?);
-                let ones = k(self, u32::MAX);
-                let nm = self.s.m.bin(c, Bin::Xor, m, ones);
-                let x = self.s.m.bin(c, Bin::And, m, a);
-                let y = self.s.m.bin(c, Bin::And, nm, b);
-                self.s.m.bin(c, Bin::Or, x, y)
+                if nova_insert() {
+                    // Flip only selected bits where the two inputs differ.
+                    let diff = self.s.m.bin(c, Bin::Xor, a, b);
+                    let flips = self.s.m.bin(c, Bin::And, m, diff);
+                    self.s.m.bin(c, Bin::Xor, b, flips)
+                } else {
+                    let ones = k(self, u32::MAX);
+                    let nm = self.s.m.bin(c, Bin::Xor, m, ones);
+                    let x = self.s.m.bin(c, Bin::And, m, a);
+                    let y = self.s.m.bin(c, Bin::And, nm, b);
+                    self.s.m.bin(c, Bin::Or, x, y)
+                }
             }
             "v_max_i32" | "v_min_i32" | "v_max_u32" | "v_min_u32" => {
                 let (a, b) = (s(self, 0)?, s(self, 1)?);
@@ -15716,6 +15747,16 @@ pub(super) fn nova_makers() -> bool {
 pub(super) fn nova_lighting() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     host_is_amd() && *ON.get_or_init(|| std::env::var("LARP_NEXT_LIGHTING").as_deref() == Ok("1"))
+}
+
+pub(super) fn nova_extract() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    host_is_amd() && *ON.get_or_init(|| std::env::var("LARP_NEXT_EXTRACT").as_deref() == Ok("1"))
+}
+
+pub(super) fn nova_insert() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    host_is_amd() && *ON.get_or_init(|| std::env::var("LARP_NEXT_INSERT").as_deref() == Ok("1"))
 }
 
 pub(super) fn nova_legacy() -> bool {

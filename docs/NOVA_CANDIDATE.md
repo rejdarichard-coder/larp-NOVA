@@ -331,3 +331,18 @@ Incomplete record, word or placement arrays trigger a complete rebuild.
 For a reproducible CPU-only example see nova_synthetic_mixed_payload in
 nova_bind.rs. This measures logical bytes and dwords, excluding chunk
 boundaries, driver overhead and GPU execution.
+
+## Next 09 — Radeon packed shader values
+
+* LARP_NEXT_EXTRACT specializes vector BFE for widths masked to five bits.
+  Signed fields use two shifts for sign extension and return zero for
+  width zero. Scalar extraction retains its full-width behavior.
+* LARP_NEXT_INSERT emits three Boolean operations for dynamic BFI masks
+  instead of four. Every selected bit comes from the first data input.
+
+Set either switch to '0' in bin/nova.ps1 and restart to revert that path.
+Both switches participate in translation keys. Warm each configuration
+before timing. Windows tests run all three opcodes with dynamic operands
+and both settings on and off. Check packed material values, shadows and
+reflections against Next 08. Drivers can fold the old and new expressions
+to identical machine code. Radeon performance remains unmeasured.

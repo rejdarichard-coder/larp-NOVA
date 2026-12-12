@@ -60,6 +60,8 @@ jobs:
         shell: pwsh
         env:
           LARP_NOVA_RNE: '1'
+          LARP_NEXT_EXTRACT: '1'
+          LARP_NEXT_INSERT: '1'
           LARP_NEXT_LEGACY: '1'
           LARP_NEXT_LIGHTING: '1'
           LARP_NEXT_MAKERS: '1'
@@ -67,6 +69,11 @@ jobs:
           LARP_REFLECTION_RCP: '1'
         run: |
           cargo test --locked --release -p larp-shader --lib -- compact_half_matches rcp_tests rne_tests nova_ branches_around_widen makers_are_where tables_name_each --nocapture
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          $env:LARP_NEXT_EXTRACT = '0'
+          $env:LARP_NEXT_INSERT = '0'
+          cargo test --locked --release -p larp-shader --lib nova_dynamic_vector_fields
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Verify diagnostic capture and normal launch defaults
