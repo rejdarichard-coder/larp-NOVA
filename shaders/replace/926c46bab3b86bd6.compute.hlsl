@@ -184,6 +184,9 @@ uint mad_u24(uint a, uint b, uint c) { return (a & 0xffffffu) * (b & 0xffffffu) 
 uint mulhi_u32(uint a, uint b) { return uint((uint64_t(a) * uint64_t(b)) >> 32u); }
 
 // v_cvt_f16_f32 (round to nearest even), the bits.
+#ifdef NOVA_NATIVE_HALF
+#include "nova_half.hlsli"
+#else
 uint f16_bits(float f)
 {
     uint x = asuint(f);
@@ -204,6 +207,7 @@ uint f16_bits(float f)
     uint b = a - 0x38000000u;
     return s | ((b + 0xfffu + ((b >> 13u) & 1u)) >> 13u);
 }
+#endif
 
 // The console's unsigned division sequence (0x20c0-0x218c: v_rcp_iflag_f32 of the divisor, two corrections).
 uint udiv_c(uint n, uint d)

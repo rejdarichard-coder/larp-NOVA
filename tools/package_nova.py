@@ -54,7 +54,8 @@ def package(base, sdk, destination):
         out.write("tools/capture.ps1", "bin/capture.ps1")
         out.write("tools/profile.cmd", "profile.cmd")
         for folder in (shaders, shaders / "uncapped"):
-            for name in ("456f02b52910aabc.pixel.dxil", "2dc364df5d3278b8.compute.dxil"):
+            for line in Path("shaders/replace/nova.txt").read_text().splitlines():
+                name = line.split()[0] + ".dxil"
                 variant = folder / "nova" / name
                 data = variant.read_bytes()
                 if not data.startswith(b"DXBC") or data == (folder / name).read_bytes():

@@ -120,7 +120,7 @@ fn compile(
     to: &Path,
     profile: &str,
     heap_size: u32,
-    fast: bool,
+    variant: &str,
 ) -> Result<(), String> {
     let part = to.with_extension("dxil.part");
     let generated = to.with_extension("generated.hlsl");
@@ -129,11 +129,22 @@ fn compile(
         .replace("999999u", "LARP_NULL_SLOT")
         .replace("606782u", "LARP_TITLE_LIMIT")
         .replace("606783u", "LARP_HEAP_VIEW_SLOT");
+    // NOVA builds triangle BLAS only (rt.rs). Specialize only the listed
+    // queries, without touching dynamic flags, masks or candidate bodies.
+    let source = if variant == "LARP_NOVA_TRIANGLE_RT" {
+        assert!(source.contains("RayQuery<RAY_FLAG_"));
+        assert!(!source.contains("RAY_FLAG_SKIP_TRIANGLES"));
+        source.replace("RayQuery<RAY_FLAG_", "RayQuery<RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES | RAY_FLAG_")
+    } else {
+        source
+    };
     let source = format!("#include \"view_heap_layout.hlsli\"\n{source}");
     std::fs::write(&generated, source).map_err(|e| format!("{}: {e}", generated.display()))?;
     let heap_define = format!("LARP_VIEW_HEAP_SIZE={heap_size}u");
     let mut compiler = Command::new(dxc);
-    if fast {
+    if variant == "LARP_NOVA_FP16" {
+        compiler.args(["-enable-16bit-types", "-D", "NOVA_NATIVE_HALF=1"]);
+    } else if !variant.is_empty() {
         compiler.args(["-D", "NOVA_FAST=1"]);
     }
     let run = compiler
@@ -175,8 +186,14 @@ fn replacements() {
     }
     let mut include = None;
     newest_include(&shaders, &mut include);
-    let script_time = modified(&build_script);
-    let mut compiler: Option<PathBuf> = None;
+    let script_time = modified(&build_script).max(modified(&sources.join("nova.txt")));
+    // Serialize builds sharing target/shader-replace. The lock lives
+    // outside that directory so the runtime cannot see it as a shader.
+    let lock = std::fs::File::options().create(true).write(true).truncate(false)
+        .open(repo.join("target/nova-shaders.lock")).expect("open shader build lock");
+    lock.lock().expect("lock shader build outputs");
+    let variants = include_str!("../../shaders/replace/nova.txt");
+    let mut jobs = Vec::new();
     let mut failed: Vec<String> = Vec::new();
     for path in &files {
         let (Some(name), Some(kind)) =
@@ -207,21 +224,41 @@ fn replacements() {
         }
         let newest = [source_time, include, script_time].into_iter().flatten().max();
         for (dir, heap_size) in [(&out, PORTABLE_HEAP), (&uncapped, UNCAPPED_HEAP)] {
-            for fast in [false, true] {
-                if fast && !matches!(name, "456f02b52910aabc.pixel" | "2dc364df5d3278b8.compute") {
-                    continue;
-                }
-                let folder = if fast { dir.join("nova") } else { dir.clone() };
+            let extra = variants.lines().filter_map(|line| line.split_once(' '))
+                .find_map(|(file, switch)| (file == name).then_some(switch));
+            for variant in std::iter::once("").chain(extra) {
+                let folder = if variant.is_empty() { dir.clone() } else { dir.join("nova") };
                 std::fs::create_dir_all(&folder).unwrap_or_else(|e| panic!("{}: {e}", folder.display()));
                 let to = folder.join(format!("{name}.dxil"));
                 let current = modified(&to).zip(newest).is_some_and(|(made, required)| made >= required);
                 if !current {
-                    if let Err(e) = compile(compiler.get_or_insert_with(dxc), path, &sources, &to, profile, heap_size, fast) {
-                        failed.push(e);
-                    }
+                    jobs.push((path.as_path(), to, profile, heap_size, variant));
                 }
             }
         }
+    }
+    // Adapted from skuza-oss/vodka f6e2b6cf5 (GPL-3.0). Each DXC
+    // process has distinct generated, partial and final output paths.
+    if !jobs.is_empty() {
+        let compiler = dxc();
+        let workers = std::env::var("NUM_JOBS").ok().and_then(|v| v.parse::<usize>().ok())
+            .unwrap_or(1).clamp(1, 4).min(jobs.len());
+        let queue = std::sync::Mutex::new(jobs.into_iter());
+        let worker = || {
+            std::iter::from_fn(|| queue.lock().unwrap().next())
+                .filter_map(|(from, to, profile, heap, variant)| {
+                    compile(&compiler, from, &sources, &to, profile, heap, variant).err()
+                })
+                .collect::<Vec<_>>()
+        };
+        std::thread::scope(|scope| {
+            let others: Vec<_> = (1..workers).map(|_| scope.spawn(worker)).collect();
+            failed.extend(worker());
+            for handle in others {
+                failed.extend(handle.join().unwrap());
+            }
+        });
+        failed.sort_unstable();
     }
     assert!(failed.is_empty(), "replacement shaders:\n{}", failed.join("\n"));
 }

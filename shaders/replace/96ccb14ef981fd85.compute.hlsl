@@ -7218,7 +7218,13 @@ void comp_main()
                     }
                     _22469 = _24222;
                 }
+#ifdef NOVA_FAST
+                // Hoernchen, larpcity/larp 62785bee1. Reuse the pre-branch
+                // ballot so DXC cannot count each side independently.
+                uint4 _22470 = _22449;
+#else
                 uint4 _22470 = WaveActiveBallot(_22448);
+#endif
                 uint _22471 = _22470.x;
                 uint _22473 = WaveReadLaneAt(_22469, firstbitlow(_22471));
                 uint _22482 = _22473 + countbits(_22471 & ((WaveGetLaneIndex() >= 32u) ? 4294967295u : ((1u << (WaveGetLaneIndex() & 31u)) - 1u)));
@@ -7265,7 +7271,13 @@ void comp_main()
                             }
                             _22535 = _24221;
                         }
+#ifdef NOVA_FAST
+                // Hoernchen, larpcity/larp 62785bee1. Reuse the pre-branch
+                // ballot so DXC cannot count each side independently.
+                        uint4 _22536 = _22517;
+#else
                         uint4 _22536 = WaveActiveBallot(_22516);
+#endif
                         if (!_22487)
                         {
                             uint _22547 = min(asuint(asfloat(_54.Load<uint>((min((((_118 + 416u) >> 5u) << 2u), 2147483584u) >> 2u) * 4 + 0))), 999999u);

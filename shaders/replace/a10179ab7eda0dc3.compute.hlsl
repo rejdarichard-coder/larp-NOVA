@@ -202,6 +202,9 @@ float sin_c(float x) { P float f = x - round(x); f = x == 0.0f ? x : f; P float 
 float cos_c(float x) { P float f = x - round(x); f = x == 0.0f ? x : f; P float r = cos(f * 6.283185482025146484375f); return abs(f) == 0.25f ? 0.0f : r; }
 
 // v_cvt_f16_f32 (round to nearest even), the bits.
+#ifdef NOVA_NATIVE_HALF
+#include "nova_half.hlsli"
+#else
 uint f16_bits(float f)
 {
     uint x = asuint(f);
@@ -222,6 +225,7 @@ uint f16_bits(float f)
     uint b = a - 0x38000000u;
     return s | ((b + 0xfffu + ((b >> 13u) & 1u)) >> 13u);
 }
+#endif
 
 // The console's unsigned division sequence (0x2c08-0x2ca8: v_rcp_iflag_f32 of the divisor, two corrections).
 uint udiv_c(uint n, uint d)

@@ -998,6 +998,9 @@ struct Queue {
     /// Upload bytes waiting.
     bytes: u64,
     arena: Option<Arena>,
+    ready: Option<Arena>,
+    making: bool,
+    requested: bool,
     /// Uploads into title texture objects' host copies (the video planes),
     /// in event order, their bytes taken at the event ([`take_objects`]).
     objects: Vec<ObjectUpload>,
@@ -1040,7 +1043,31 @@ fn make_upload(want: Want) -> Option<Made> {
     })
 }
 
+fn should_prepare(enabled: bool, used: u64, making: bool, requested: bool, ready: bool) -> bool {
+    enabled && used >= ARENA / 4 && !making && !requested && !ready
+}
+
+#[test]
+fn nova_one_spare_per_arena() {
+    assert!(should_prepare(true, ARENA / 4, false, false, false));
+    assert!(!should_prepare(true, ARENA / 4 - 1, false, false, false));
+    assert!(!should_prepare(false, ARENA, false, false, false));
+    for mask in 1..8 {
+        assert!(!should_prepare(true, ARENA, mask & 1 != 0, mask & 2 != 0, mask & 4 != 0));
+    }
+}
+
 impl Queue {
+    fn request_upload(&mut self, enabled: bool) -> bool {
+        let used = self.arena.as_ref().map_or(0, |a| a.used);
+        if should_prepare(enabled, used, self.making, self.requested, self.ready.is_some()) {
+            self.requested = true;
+            self.making = true;
+            return true;
+        }
+        false
+    }
+
     /// `len` bytes of upload memory on [`PLACEMENT`], cut from the arena, or
     /// what must be made first. `made`, memory made for an earlier `Want` of
     /// the same `len`: a buffer of its own is taken; an arena replaces the
@@ -1056,10 +1083,13 @@ impl Queue {
         }
         let len = len.next_multiple_of(PLACEMENT);
         let spare = if self.arena.as_ref().is_none_or(|a| a.used + len > ARENA) {
-            match made {
-                Some(Made::Arena(a)) => self.arena.replace(a).map(Made::Arena),
+            let fresh = match made {
+                Some(Made::Arena(a)) => a,
+                None => self.ready.take().ok_or(Want::Arena)?,
                 _ => return Err(Want::Arena),
-            }
+            };
+            self.requested = false;
+            self.arena.replace(fresh).map(Made::Arena)
         } else {
             made
         };
@@ -1068,6 +1098,33 @@ impl Queue {
         a.used += len;
         // SAFETY: inside the arena's mapping (`ARENA` bytes).
         Ok(((a.buffer.clone(), at, unsafe { a.data.add(at as usize) }), spare))
+    }
+}
+
+// Inspired by iPixzl/larp ba78cbcb and skuza-oss/vodka a3afc7a9.
+// Never wait for the worker. A late allocation becomes the next spare.
+// Limit failures to one attempt per active arena.
+fn prepare_upload() {
+    use std::sync::{OnceLock, mpsc};
+    static WORKER: OnceLock<Option<mpsc::SyncSender<()>>> = OnceLock::new();
+    let worker = WORKER.get_or_init(|| {
+        let (tx, rx) = mpsc::sync_channel(1);
+        std::thread::Builder::new().name("nova-upload".into()).spawn(move || {
+            for () in rx {
+                let made = make_upload(Want::Arena);
+                with_queue(|q| {
+                    q.making = false;
+                    if let Some(Made::Arena(a)) = made {
+                        debug_assert!(q.ready.is_none());
+                        q.ready = Some(a);
+                    }
+                });
+            }
+        }).ok()?;
+        Some(tx)
+    });
+    if worker.as_ref().is_none_or(|tx| tx.try_send(()).is_err()) {
+        with_queue(|q| q.making = false);
     }
 }
 
@@ -1083,6 +1140,8 @@ impl Queue {
 /// room (another cut may have made one meanwhile; the spare is let go after
 /// the lock).
 fn upload_then<R>(len: u64, may: impl Fn(&Queue) -> bool, then: impl FnOnce(&mut Queue, Cut) -> R) -> Option<R> {
+    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    let enabled = len <= OWN_UPLOAD && *ENABLED.get_or_init(|| std::env::var("LARP_NOVA_ARENA").as_deref() == Ok("1"));
     let want = {
         let mut g = QUEUE.lock().unwrap_or_else(|e| e.into_inner());
         let q = g.get_or_insert_with(Queue::default);
@@ -1090,7 +1149,16 @@ fn upload_then<R>(len: u64, may: impl Fn(&Queue) -> bool, then: impl FnOnce(&mut
             return None;
         }
         match q.cut(len, None) {
-            Ok((cut, _)) => return Some(then(q, cut)),
+            Ok((cut, retired)) => {
+                let r = then(q, cut);
+                let ahead = q.request_upload(enabled);
+                drop(g);
+                drop(retired);
+                if ahead {
+                    prepare_upload();
+                }
+                return Some(r);
+            }
             Err(want) => want,
         }
     };
@@ -1104,8 +1172,12 @@ fn upload_then<R>(len: u64, may: impl Fn(&Queue) -> bool, then: impl FnOnce(&mut
     }
     let (cut, spare) = q.cut(len, Some(made)).ok()?;
     let r = then(q, cut);
+    let ahead = q.request_upload(enabled);
     drop(g);
     drop(spare);
+    if ahead {
+        prepare_upload();
+    }
     Some(r)
 }
 

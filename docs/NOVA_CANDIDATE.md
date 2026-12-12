@@ -109,3 +109,30 @@ can vary with host load. Run `cargo test --release --locked -p larp-shader
 --lib exhaustive_half_rounding -- --ignored` to compare every f32 bit pattern
 in the CPU models with flushing on and off. The Windows GPU test separately
 checks the emitted shader on available SM 6.6 devices.
+
+## Radeon shadow and streaming candidate
+
+Compare to 435bf9d with the same save, camera, lighting and warm-up. Set any
+one variable in bin/nova.ps1 to '0' and restart to isolate its effect.
+
+* LARP_NOVA_DENOISE reuses the wave ballot from before divergent control
+  flow in four local shadow shaders. Check moving shadows around street
+  lights and fences for missing denoiser work or flicker. Adapted from
+  Hoernchen's larpcity/larp 62785bee1.
+* LARP_NOVA_TRIANGLE_RT specializes 38 inline query programs for the
+  triangle-only acceleration structures built in rt.rs. Revisit the
+  manifest before adding procedural geometry. Check reflective windows,
+  leaves and silhouettes. See larpcity/larp 91bd9f752.
+* LARP_NOVA_FP16 uses native half conversion on exactly representable
+  normals for three volumetric sort-key shaders. OPTIONS4 must advertise
+  native 16-bit operations. Both heap layouts must pass validation.
+  Check water, fog and bright reflections. See larpcity/larp 905c80401
+  and 321ac4f32 for payload handling and device support.
+* LARP_NOVA_ARENA prepares one extra 32 MiB upload buffer after 8 MiB of
+  use. Compare streaming spikes and system memory on the same drive.
+  Inspired by iPixzl/larp ba78cbcb and skuza-oss/vodka a3afc7a9.
+
+The shader build uses up to four DXC processes (skuza-oss/vodka f6e2b6cf5).
+This affects compilation during packaging. It has no direct frame-rate benefit.
+See NOVA-source.zip for source and GPL terms. No Radeon timing or image
+quality result is established by the automated tests.

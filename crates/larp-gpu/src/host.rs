@@ -1976,6 +1976,12 @@ fn vkd3d_reports_faults() -> Option<String> {
         .then_some(config)
 }
 
+static NATIVE_HALF: OnceLock<bool> = OnceLock::new();
+
+pub(crate) fn native_16bit_ops() -> bool {
+    NATIVE_HALF.get().copied().unwrap_or(false)
+}
+
 /// The host GPU, created on first use; `None` without one (a run then
 /// behaves as before: nothing executes).
 pub(crate) fn host() -> Option<&'static Host> {
@@ -2097,6 +2103,12 @@ fn create() -> windows::core::Result<Host> {
         let ids = adapter.as_ref().and_then(|a| a.GetDesc1().ok()).map(|d| (d.VendorId, d.DeviceId));
         let is_amd = ids.is_some_and(|(vendor, _)| vendor == 0x1002);
         larp_shader::emit::set_host_amd(is_amd);
+        let mut o4 = D3D12_FEATURE_DATA_D3D12_OPTIONS4::default();
+        let native = device
+            .CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS4, (&raw mut o4).cast(), size_of_val(&o4) as u32)
+            .is_ok() && o4.Native16BitShaderOpsSupported.as_bool();
+        let _ = NATIVE_HALF.set(native);
+        tracing::info!(native, "NOVA native 16-bit device support");
         // Under Wine (Proton, vkd3d-proton on RADV) an AMD card's lists of `LARP_NO_LIVE_QUADS`
         // (the default one and the learned one) work around Windows' driver compiler, which is
         // not there; their form shows coloured spots on lights and glass (issue 632; upstream

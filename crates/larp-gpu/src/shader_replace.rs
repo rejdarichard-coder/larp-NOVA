@@ -142,6 +142,7 @@ struct File {
     digest_set: bool,
     /// The same replacement compiled for the 2^21-slot descriptor layout.
     wide: Option<WideFile>,
+    native_pair: Option<[WideFile; 2]>,
     bindings: Vec<Binding>,
     /// The structure views its `.views` file declares (none without one).
     views: Vec<View>,
@@ -237,18 +238,25 @@ fn folder() -> Result<PathBuf, String> {
     })
 }
 
+const NOVA_VARIANTS: &str = include_str!("../../../shaders/replace/nova.txt");
+
 fn nova_switch(name: &str) -> Option<&'static str> {
-    match name {
-        "456f02b52910aabc.pixel.dxil" => Some("LARP_DOF_BATCH"),
-        "2dc364df5d3278b8.compute.dxil" => Some("LARP_GI_FAST"),
-        _ => None,
-    }
+    let stem = name.strip_suffix(".dxil")?;
+    NOVA_VARIANTS.lines().filter_map(|line| line.split_once(' '))
+        .find_map(|(file, switch)| (file == stem).then_some(switch))
+}
+
+fn requires_native(bytes: &[u8]) -> bool {
+    Container::parse(bytes).ok()
+        .and_then(|c| c.part(FourCC::SFI0).and_then(|part| part.data.get(..8)))
+        .is_some_and(|flags| u64::from_le_bytes(flags.try_into().unwrap()) & (1 << 18) != 0)
 }
 
 // Select the bytecode before loading either heap layout. A partial install
 // falls back to the original pair, never to the wrong heap size.
 fn nova_folder(dir: &Path, name: &str) -> &'static str {
     if let Some(switch) = nova_switch(name)
+        && switch != "LARP_NOVA_FP16"
         && std::env::var(switch).is_ok_and(|v| v == "1")
     {
         if dir.join("nova").join(name).is_file() && dir.join("uncapped/nova").join(name).is_file() {
@@ -295,6 +303,21 @@ fn read(dir: &Path) -> Result<HashMap<(String, &'static str), File>, String> {
                             file = %wide_path.display(),
                             "uncapped shader replacement refused: {why}"
                         ),
+                    }
+                }
+                // The folder can open before device creation. Keep both fallback
+                // layouts and defer the capability decision until application.
+                if nova_switch(name.to_str().unwrap_or_default()) == Some("LARP_NOVA_FP16")
+                    && std::env::var("LARP_NOVA_FP16").is_ok_and(|v| v == "1")
+                {
+                    let read_half = |folder: &str| {
+                        let (id, f) = load(&dir.join(folder).join(name)).ok()?;
+                        (id == key && f.bindings == file.bindings && !f.digest_set && requires_native(&f.bytes))
+                            .then_some(WideFile { path: f.path, bytes: f.bytes, digest_set: false })
+                    };
+                    file.native_pair = read_half("nova").zip(read_half("uncapped/nova")).map(|(a, b)| [a, b]);
+                    if file.native_pair.is_none() {
+                        tracing::warn!(?name, "NOVA shader pair incomplete or invalid, keeping original replacements");
                     }
                 }
                 files.insert(key, file);
@@ -513,6 +536,7 @@ fn load(path: &Path) -> Result<((String, &'static str), File), String> {
         heap: false,
         interface: None,
         wide: None,
+        native_pair: None,
     };
     Ok(((hash, stage), file))
 }
@@ -697,7 +721,12 @@ pub fn apply(hash: &str, stage: &str, host: &mut HostShader) -> Option<&'static 
     // If the host successfully probes a 2^21-slot heap, use only the matching
     // DXIL variant; a missing wide variant falls back to the translator.
     let wide_layout = larp_shader::emit::view_heap_limit() == (1 << 21) - 1;
-    let (path, bytes, digest_set): (&Path, &[u8], bool) = if wide_layout {
+    let (path, bytes, digest_set): (&Path, &[u8], bool) = if let Some(pair) = file.native_pair.as_ref()
+        && crate::host::native_16bit_ops()
+    {
+        let chosen = &pair[usize::from(wide_layout)];
+        (chosen.path.as_path(), chosen.bytes.as_slice(), chosen.digest_set)
+    } else if wide_layout {
         match file.wide.as_ref() {
             Some(wide) => (wide.path.as_path(), wide.bytes.as_slice(), wide.digest_set),
             None => {
@@ -954,7 +983,11 @@ mod folder_tests {
     #[ignore = "requires cargo build -p larp with DXC"]
     fn nova_compiled_pairs_preserve_bindings() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/shader-replace");
-        for name in ["456f02b52910aabc.pixel.dxil", "2dc364df5d3278b8.compute.dxil"] {
+        for line in super::NOVA_VARIANTS.lines() {
+            let (stem, switch) = line.split_once(' ').unwrap();
+            let filename = format!("{stem}.dxil");
+            let name = filename.as_str();
+            assert_eq!(super::nova_switch(name), Some(switch));
             let mut previous = None;
             for dir in [root.clone(), root.join("uncapped")] {
                 let (key, original) = super::load(&dir.join(name)).unwrap();
@@ -963,6 +996,8 @@ mod folder_tests {
                 assert!(original.bindings == fast.bindings);
                 assert!(original.bytes != fast.bytes);
                 assert!(!fast.digest_set);
+                assert!(!super::requires_native(&original.bytes));
+                assert_eq!(super::requires_native(&fast.bytes), switch == "LARP_NOVA_FP16");
                 if let Some(portable) = previous {
                     assert!(portable != fast.bytes);
                 }
