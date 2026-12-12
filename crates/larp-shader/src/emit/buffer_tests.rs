@@ -762,6 +762,33 @@ mod gpu {
     }
 
     #[test]
+    fn nova_packed_shifts_and_permutations() {
+        let was = lower::TEST_HOST_AMD.replace(Some(true));
+        assert_eq!(lower::nova_align(), std::env::var("LARP_NEXT_ALIGN").as_deref() == Ok("1"));
+        assert_eq!(lower::nova_permute(), std::env::var("LARP_NEXT_PERMUTE").as_deref() == Ok("1"));
+        let cases: Vec<_> = (0..256u32).map(|i| [
+            0x82a3_0f41u32.rotate_left(i), 0xca15_e3d9u32.rotate_right(i), i | 0x8000_0000, 0
+        ]).collect();
+        for op in [0x14eu32, 0x14f] {
+            let shader = build_valu_cs(&[0xd400_0000 | op << 16, 0x101 | 0x102 << 9 | 0x103 << 18]);
+            run_cases(&shader, &cases, |backend, [a, b, n, _], got| {
+                let shift = if op == 0x14e { n & 31 } else { (n & 3) * 8 };
+                let pair = (u64::from(a) << 32) | u64::from(b);
+                assert_eq!(got, (pair >> shift) as u32, "{backend} shift {shift}");
+            });
+        }
+        for sel in [0x0302_0100u32, 0x0504_0302, 0x0c00_0c04, 0x0105_0307, 0x0c0c_0c0c] {
+            let shader = build_valu_cs(&[0xd744_0000, 0x101 | 0x102 << 9 | 0xff << 18, sel]);
+            run_cases(&shader, &cases, |backend, [a, b, ..], got| {
+                let bytes = ((u64::from(a) << 32) | u64::from(b)).to_le_bytes();
+                let want = sel.to_le_bytes().map(|i| if i == 12 { 0 } else { bytes[i as usize] });
+                assert_eq!(got.to_le_bytes(), want, "{backend} selector {sel:x}");
+            });
+        }
+        lower::TEST_HOST_AMD.set(was);
+    }
+
+    #[test]
     fn nova_dynamic_vector_fields() {
         let was = lower::TEST_HOST_AMD.replace(Some(true));
         assert_eq!(lower::nova_extract(), std::env::var("LARP_NEXT_EXTRACT").as_deref() == Ok("1"));

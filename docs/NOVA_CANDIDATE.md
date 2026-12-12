@@ -447,3 +447,24 @@ and restart for independent rollback. Compare p95 and p99 on a warmed
 traversal with frequent camera turns and watch descriptor pressure.
 The slot counts describe scheduling work only. No hardware measurements
 have been made.
+
+## Next 15 — streaming cancellations and packed shader data
+
+Adapted [Zeref's upload accounting fix](https://github.com/larpcity/larp/commit/aad142541)
+under GPL-3.0 on 2026-12-12 for NOVA's preallocated upload arenas.
+A cancelled read cannot reserve more staging space. If cancelled during
+detiling, its reservation is returned only to the original queue generation.
+A drain resets the counter and advances that generation. The 256 MiB
+background budget stays unchanged.
+
+* LARP_NEXT_ALIGN splits the high half of vector align operations into
+  two legal shifts so that zero offset needs no compare and select.
+* LARP_NEXT_PERMUTE combines literal byte moves sharing a source and shift.
+  Identity moves reuse the source. Computed masks, sign fill and all-ones
+  selectors retain the previous implementation.
+
+Both translation options are AMD-only, enabled independently in bin/nova.ps1
+and included in shader cache keys. Set either to '0' and restart to disable.
+Warm each build separately. Compare the same traversal after fast travel,
+checking texture detail, materials and long frames. Use Next 14 as baseline.
+No performance or hardware stability result is assumed.

@@ -12602,6 +12602,17 @@ impl<'a> Lower<'a> {
                 } else {
                     m31(self, sh)
                 };
+                if nova_align() {
+                    // Split the high shift into 31-sh and one more bit.
+                    // Both are legal even at sh=0, where all high bits vanish.
+                    let top = k(self, 31);
+                    let one = k(self, 1);
+                    let left = self.s.m.bin(c, Bin::Xor, top, sh);
+                    let hi = self.s.m.bin(c, Bin::Shl, a, left);
+                    let hi = self.s.m.bin(c, Bin::Shl, hi, one);
+                    let lo = self.s.m.bin(c, Bin::LShr, b, sh);
+                    return Ok(self.s.m.bin(c, Bin::Or, lo, hi));
+                }
                 let k32 = k(self, 32);
                 let lo = self.s.m.bin(c, Bin::LShr, b, sh);
                 let left = self.s.m.bin(c, Bin::Sub, k32, sh);
@@ -12727,6 +12738,29 @@ impl<'a> Lower<'a> {
                     }
                 };
                 let (a, b) = (s(self, 0)?, s(self, 1)?);
+                if nova_permute() && let Some(plan) = byte_plan(sel) {
+                    let mut result = None;
+                    for (high, shift, mask) in plan {
+                        if mask == 0 { break; }
+                        let mut part = if high { a } else { b };
+                        if shift != 0 {
+                            let count = k(self, shift.unsigned_abs() as u32);
+                            let op = if shift < 0 { Bin::LShr } else { Bin::Shl };
+                            part = self.s.m.bin(c, op, part, count);
+                        }
+                        // No mask when the shift already cleared every other bit.
+                        let live = if shift < 0 { u32::MAX >> -shift } else { u32::MAX << shift };
+                        if live != mask {
+                            let m = k(self, mask);
+                            part = self.s.m.bin(c, Bin::And, part, m);
+                        }
+                        result = Some(match result {
+                            Some(prev) => self.s.m.bin(c, Bin::Or, prev, part),
+                            None => part,
+                        });
+                    }
+                    return Ok(result.unwrap_or_else(|| k(self, 0)));
+                }
                 let mut r = k(self, 0);
                 for i in 0..4 {
                     let pick = sel >> (8 * i) & 0xFF;
@@ -15910,4 +15944,51 @@ fn nova_normalized_codes_fused_and_separate() {
             assert_eq!(value.mul_add(hi, correction).to_bits(), want.to_bits());
         }
     }
+}
+
+pub(super) fn nova_align() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    host_is_amd() && *ON.get_or_init(|| std::env::var("LARP_NEXT_ALIGN").as_deref() == Ok("1"))
+}
+
+pub(super) fn nova_permute() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    host_is_amd() && *ON.get_or_init(|| std::env::var("LARP_NEXT_PERMUTE").as_deref() == Ok("1"))
+}
+
+// Group bytes from the same input that move by the same distance.
+// Sign replication and all-ones selectors keep the general lowering.
+fn byte_plan(sel: u32) -> Option<[(bool, i8, u32); 4]> {
+    let mut groups = [(false, 0, 0); 4];
+    for (dst, src) in sel.to_le_bytes().into_iter().enumerate() {
+        if src == 12 { continue; }
+        if src > 7 { return None; }
+        let high = src >= 4;
+        let shift = (dst as i8 - (src & 3) as i8) * 8;
+        let group = groups.iter_mut().find(|g| g.2 == 0 || (g.0, g.1) == (high, shift))?;
+        *group = (high, shift, group.2 | (0xff << (8 * dst)));
+    }
+    Some(groups)
+}
+
+#[test]
+fn nova_byte_plan_exhaustive() {
+    let data = 0x9b03_ef40_12a5_7c68u64;
+    for packed in 0u32..65536 {
+        let indices = [0, 4, 8, 12].map(|i| ((packed >> i) & 15) as u8);
+        let plan = byte_plan(u32::from_le_bytes(indices));
+        if indices.iter().any(|&x| x > 7 && x != 12) {
+            assert!(plan.is_none());
+            continue;
+        }
+        let mut got = 0;
+        for (high, shift, mask) in plan.unwrap() {
+            let src = if high { (data >> 32) as u32 } else { data as u32 };
+            let part = if shift < 0 { src >> -shift } else { src << shift };
+            got |= part & mask;
+        }
+        let want = indices.map(|i| if i == 12 { 0 } else { data.to_le_bytes()[i as usize] });
+        assert_eq!(got.to_le_bytes(), want);
+    }
+    assert!(byte_plan(0xff01_0203).is_none());
 }
