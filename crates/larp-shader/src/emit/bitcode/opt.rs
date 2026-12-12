@@ -40,7 +40,7 @@
 //! Which passes run is `emit::shader_opt()` (`LARP_SHADER_OPT`), part of
 //! the translation and so of the shader cache's key.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, hash_map::Entry};
 
 use super::{
     Attr, Bin, Cast, Const, Func, MdDef, Module, Op, Term, Ty, TypeDef, V, for_each_operand, pred,
@@ -837,17 +837,18 @@ impl Module {
                         .iter()
                         .map(|&(v, from)| (from, resolve(&repl, v)))
                         .collect();
-                    key.sort();
+                    key.sort_unstable();
                     // The type too: an undefined value of one type is not
                     // that of another.
                     key.push((ty.0 as usize, V::Global(u32::MAX)));
-                    match joins.get(&key) {
-                        Some(&first) => {
+                    match joins.entry(key) {
+                        Entry::Occupied(entry) => {
+                            let first = *entry.get();
                             repl[p as usize] = Some(first);
                             changed = true;
                         }
-                        None => {
-                            joins.insert(key, V::Inst(p));
+                        Entry::Vacant(entry) => {
+                            entry.insert(V::Inst(p));
                         }
                     }
                 }
@@ -882,13 +883,17 @@ impl Module {
                     _ => false,
                 };
                 if unchanging && let Some(key) = self.key(i) {
-                    if let Some(&first) = known.get(&key) {
-                        repl[i as usize] = Some(first);
-                        changed = true;
-                        continue;
+                    match known.entry(key) {
+                        Entry::Occupied(entry) => {
+                            repl[i as usize] = Some(*entry.get());
+                            changed = true;
+                            continue;
+                        }
+                        Entry::Vacant(entry) => {
+                            added.push(entry.key().clone());
+                            entry.insert(V::Inst(i));
+                        }
                     }
-                    known.insert(key.clone(), V::Inst(i));
-                    added.push(key);
                 }
                 // Reads of memory, and wave operations (the same lanes run
                 // the whole block): the block's own earlier one.
@@ -896,12 +901,16 @@ impl Module {
                     && matches!(class, Effect::Reads | Effect::Lanes)
                     && let Some(key) = self.key(i)
                 {
-                    if let Some(&first) = read.get(&key) {
-                        repl[i as usize] = Some(first);
-                        changed = true;
-                        continue;
+                    match read.entry(key) {
+                        Entry::Occupied(entry) => {
+                            repl[i as usize] = Some(*entry.get());
+                            changed = true;
+                            continue;
+                        }
+                        Entry::Vacant(entry) => {
+                            entry.insert(V::Inst(i));
+                        }
                     }
-                    read.insert(key, V::Inst(i));
                 }
                 if class == Effect::Writes {
                     read.clear();
