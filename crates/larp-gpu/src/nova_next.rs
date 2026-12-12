@@ -156,15 +156,19 @@ pub(crate) fn recycle(block: Block) {
         std::thread::Builder::new()
             .name("nova-clear".into())
             .spawn(move || {
-                for mut b in rx {
-                    b.fill(0);
-                    READY.lock().unwrap_or_else(|e| e.into_inner()).put(b);
-                }
+                clear_worker(rx, &READY);
             })
             .ok()?;
         Some(tx)
     }) {
         let _ = tx.try_send(block);
+    }
+}
+
+fn clear_worker(rx: mpsc::Receiver<Block>, ready: &Mutex<Ready>) {
+    for mut b in rx {
+        b.fill(0);
+        ready.lock().unwrap_or_else(|e| e.into_inner()).put(b);
     }
 }
 
@@ -204,6 +208,18 @@ mod tests {
             assert_eq!(r.bytes, reference.iter().map(|x| x.2).sum::<u64>());
             assert!(r.groups.len() < reference.len());
         }
+    }
+
+    #[test]
+    fn nova_recycled_memory_is_zeroed_before_publication() {
+        let ready = Mutex::new(Ready::default());
+        let (tx, rx) = mpsc::sync_channel(1);
+        tx.try_send(vec![0xab; 65537].into_boxed_slice()).unwrap();
+        assert!(tx.try_send(vec![1; 65537].into_boxed_slice()).is_err());
+        drop(tx);
+        clear_worker(rx, &ready);
+        let block = ready.into_inner().unwrap().take(65537).unwrap();
+        assert!(block.iter().all(|&n| n == 0));
     }
 
     #[test]
