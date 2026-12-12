@@ -5257,6 +5257,9 @@ impl<'a> Lower<'a> {
         } else {
             let one = k(self, 1);
             let s1 = self.s.m.bin(c, Bin::Sub, s, one);
+            // The denormal arm is emitted even for normal inputs. Keep its
+            // shift defined when s == 0, rather than emitting a poison value.
+            let s1 = self.s.m.bin(c, Bin::And, s1, k31);
             let half = self.s.m.bin(c, Bin::LShr, mant, s1);
             let half = self.s.m.bin(c, Bin::And, half, one);
             let below = self.s.m.bin(c, Bin::Shl, one, s1);
