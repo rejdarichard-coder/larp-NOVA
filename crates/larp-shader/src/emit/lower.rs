@@ -5260,17 +5260,21 @@ impl<'a> Lower<'a> {
             // The denormal arm is emitted even for normal inputs. Keep its
             // shift defined when s == 0, rather than emitting a poison value.
             let s1 = self.s.m.bin(c, Bin::And, s1, k31);
-            let half = self.s.m.bin(c, Bin::LShr, mant, s1);
-            let half = self.s.m.bin(c, Bin::And, half, one);
-            let below = self.s.m.bin(c, Bin::Shl, one, s1);
-            let below = self.s.m.bin(c, Bin::Sub, below, one);
-            let rest = self.s.m.bin(c, Bin::And, mant, below);
-            let rest = self.s.m.cmp(c, pred::NE, rest, zero);
-            let rest = self.s.m.cast(c, Cast::ZExt, rest, self.s.t.i32);
-            let lsb = self.s.m.bin(c, Bin::And, q, one);
-            let tie = self.s.m.bin(c, Bin::Or, rest, lsb);
-            let up = self.s.m.bin(c, Bin::And, half, tie);
-            self.s.m.bin(c, Bin::Add, q, up)
+            if super::compact_half_rounding() {
+                compact_denormal(mant, q, s, s1, one, |op, a, b| self.s.m.bin(c, op, a, b))
+            } else {
+                let half = self.s.m.bin(c, Bin::LShr, mant, s1);
+                let half = self.s.m.bin(c, Bin::And, half, one);
+                let below = self.s.m.bin(c, Bin::Shl, one, s1);
+                let below = self.s.m.bin(c, Bin::Sub, below, one);
+                let rest = self.s.m.bin(c, Bin::And, mant, below);
+                let rest = self.s.m.cmp(c, pred::NE, rest, zero);
+                let rest = self.s.m.cast(c, Cast::ZExt, rest, self.s.t.i32);
+                let lsb = self.s.m.bin(c, Bin::And, q, one);
+                let tie = self.s.m.bin(c, Bin::Or, rest, lsb);
+                let up = self.s.m.bin(c, Bin::And, half, tie);
+                self.s.m.bin(c, Bin::Add, q, up)
+            }
         };
         let min_normal = k(self, 0x3880_0000);
         let small = self.s.m.cmp(c, pred::IULT, a, min_normal);
@@ -15399,4 +15403,44 @@ fn interp_mode(kind: Barycentric) -> Option<u8> {
         Barycentric::LinearSample => 7,
         Barycentric::PerspectivePullModel => return None,
     })
+}
+
+
+// Add half a unit minus one, plus the retained low bit for ties to even.
+// Selected only for s=14..31. A 24-bit mantissa plus at most 2^30 fits.
+// s1 is masked by the caller even for unselected normal lanes.
+fn compact_denormal<T: Copy>(
+    mant: T, q: T, s: T, s1: T, one: T, mut bin: impl FnMut(Bin, T, T) -> T,
+) -> T {
+    let half = bin(Bin::Shl, one, s1);
+    let bias = bin(Bin::Sub, half, one);
+    let odd = bin(Bin::And, q, one);
+    let biased = bin(Bin::Add, mant, bias);
+    let rounded = bin(Bin::Add, biased, odd);
+    bin(Bin::LShr, rounded, s)
+}
+
+#[test]
+fn compact_half_matches_guard_and_sticky_bits() {
+    for s in 14..=31u32 {
+        let half = 1u32 << (s - 1);
+        for q in 0..=(0xff_ffff >> s) {
+            for tail in [0, 1, half - 1, half, half + 1, (1 << s) - 1] {
+                let mant = (q << s) | tail;
+                if mant > 0xff_ffff {
+                    continue;
+                }
+                let expected = q + u32::from(tail > half || (tail == half && q & 1 != 0));
+                let actual = compact_denormal(mant, q, s, s - 1, 1, |op, a, b| match op {
+                    Bin::Shl => a << b,
+                    Bin::LShr => a >> b,
+                    Bin::And => a & b,
+                    Bin::Sub => a - b,
+                    Bin::Add => a + b,
+                    _ => unreachable!(),
+                });
+                assert_eq!(actual, expected, "mant={mant} shift={s}");
+            }
+        }
+    }
 }

@@ -507,6 +507,12 @@ pub fn learned_takes(container: &[u8]) -> bool {
         })
 }
 
+/// Opt in once per process so cache lookup and lowering always agree.
+pub fn compact_half_rounding() -> bool {
+    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ENABLED.get_or_init(|| std::env::var("LARP_COMPACT_HALF").is_ok_and(|v| v == "1"))
+}
+
 /// Whether this container's program is selected by the AMD-only descriptor-widening
 /// allowlist. The shader cache keys this one bit per program so changing the list retranslates
 /// only shaders whose emitted control flow actually changes.

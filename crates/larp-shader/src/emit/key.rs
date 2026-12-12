@@ -49,6 +49,7 @@ pub const REVISIONS: &[(&str, u32)] = &[
     // AMD: selected compute-program descriptor joins may widen around per-lane branches;
     // all other programs retain non-uniform handles (`lower::Lower::split_join`).
     ("amd_split_joins", 2),
+    ("compact_half", 1),
 ];
 
 /// Whether this host takes the path of the revision named `name`; one not
@@ -64,6 +65,7 @@ fn takes(name: &str) -> bool {
         "mesh_counts_exact" => lower::mesh_counts_exact(),
         "mesh_edge_flags" => super::mesh_edge_flags(),
         "amd_split_joins" => lower::host_is_amd(),
+        "compact_half" => super::compact_half_rounding(),
         _ => true,
     }
 }

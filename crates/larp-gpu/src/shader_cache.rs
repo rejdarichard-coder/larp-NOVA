@@ -454,7 +454,9 @@ fn cached(
     // descriptor widening. A change retranslates only the shaders whose form it changes.
     let learned = larp_shader::emit::learned_takes(container);
     let widen = larp_shader::emit::amd_widen_takes(container);
-    let per_program = u8::from(learned) | (u8::from(widen) << 1);
+    // Also separate compact rounding when the manifest falls back to source keys.
+    let compact = larp_shader::emit::compact_half_rounding();
+    let per_program = u8::from(learned) | (u8::from(widen) << 1) | (u8::from(compact) << 2);
     let input = [&build[..], &[u8::from(wave32)], &[u8::from(diagnostics)], &rules[..], &[per_program], container].concat();
     debug_assert_eq!(input.len(), KEYED + container.len());
     let converter = Translate {
