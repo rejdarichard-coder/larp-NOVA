@@ -865,7 +865,11 @@ impl Module {
     }
 
     pub fn write(&self) -> Vec<u8> {
-        let mut w = Writer::default();
+        let mut w = Writer {
+            bytes: Vec::with_capacity(256 + self.insts.len() * 4),
+            stack: Vec::with_capacity(4),
+            ..Writer::default()
+        };
         w.bytes(b"BC\xC0\xDE");
         w.enter(MODULE_BLOCK, 3);
         w.record(1, &[1]); // VERSION: relative value ids
@@ -906,7 +910,7 @@ impl Module {
                     r.extend(fields.iter().map(|f| u64::from(f.0)));
                     match name {
                         Some(n) => {
-                            w.record(19, &chars(n));
+                            w.record_bytes(19, &[], n.as_bytes());
                             w.record(20, &r);
                         }
                         None => w.record(18, &r),
@@ -921,13 +925,8 @@ impl Module {
         }
         w.exit();
 
-        w.record(2, &chars("dxil-ms-dx"));
-        w.record(
-            3,
-            &chars(
-                "e-m:e-p:32:32-i1:32-i8:32-i16:32-i32:32-i64:64-f16:32-f32:32-f64:64-n8:16:32:64",
-            ),
-        );
+        w.record_bytes(2, &[], b"dxil-ms-dx");
+        w.record_bytes(3, &[], b"e-m:e-p:32:32-i1:32-i8:32-i16:32-i32:32-i64:64-f16:32-f32:32-f64:64-n8:16:32:64");
         let first_const = (self.globals.len() + self.funcs.len()) as u64;
         for g in &self.globals {
             // [type, address space << 2 | explicit type | constant, init id
@@ -990,8 +989,7 @@ impl Module {
                 Const::Int(v) => w.record(4, &[signed(*v)]),
                 Const::Float(bits) => w.record(6, &[u64::from(*bits)]),
                 Const::Aggregate(ids) => {
-                    let r: Vec<u64> = ids.iter().map(|&i| const_id(i)).collect();
-                    w.record(7, &r);
+                    w.record_tail(7, &[], ids.iter().map(|&i| const_id(i)));
                 }
             }
         }
@@ -1090,21 +1088,16 @@ impl Module {
         w.enter(METADATA_BLOCK, 3);
         for m in &self.mds {
             match m {
-                MdDef::Str(s) => w.record(1, &chars(s)),
+                MdDef::Str(s) => w.record_bytes(1, &[], s.as_bytes()),
                 MdDef::Value(ty, v) => w.record(2, &[u64::from(ty.0), u64::from(abs(*v))]),
                 MdDef::Node(ops) => {
-                    let r: Vec<u64> = ops
-                        .iter()
-                        .map(|o| o.map_or(0, |m| u64::from(m.0) + 1))
-                        .collect();
-                    w.record(3, &r);
+                    w.record_tail(3, &[], ops.iter().map(|o| o.map_or(0, |m| u64::from(m.0) + 1)));
                 }
             }
         }
         for (name, nodes) in &self.named {
-            w.record(4, &chars(name));
-            let r: Vec<u64> = nodes.iter().map(|m| u64::from(m.0)).collect();
-            w.record(10, &r);
+            w.record_bytes(4, &[], name.as_bytes());
+            w.record_tail(10, &[], nodes.iter().map(|m| u64::from(m.0)));
         }
         w.exit();
         // The metadata kinds an LLVM 3.7 module declares, as DXC writes them.
@@ -1128,18 +1121,14 @@ impl Module {
         .into_iter()
         .enumerate()
         {
-            let mut r = vec![id as u64];
-            r.extend(chars(kind));
-            w.record(6, &r);
+            w.record_bytes(6, &[id as u64], kind.as_bytes());
         }
         w.exit();
 
         w.enter(VALUE_SYMTAB_BLOCK, 4);
         let names = self.globals.iter().map(|g| &g.name);
         for (i, name) in names.chain(self.funcs.iter().map(|f| &f.name)).enumerate() {
-            let mut r = vec![i as u64];
-            r.extend(chars(name));
-            w.record(1, &r);
+            w.record_bytes(1, &[i as u64], name.as_bytes());
         }
         w.exit();
 
@@ -1163,11 +1152,8 @@ impl Module {
                     Op::Select(c, t, f) => w.record(29, &[rel(*t), rel(*f), rel(*c)]),
                     Op::Extract(a, idx) => w.record(26, &[rel(*a), u64::from(*idx)]),
                     Op::Call(f, args) => {
-                        r.clear();
-                        r.extend([0, 1 << 15, u64::from(self.funcs[*f as usize].ty.0)]);
-                        r.push(rel(V::Func(*f)));
-                        r.extend(args.iter().map(|&a| rel(a)));
-                        w.record(34, &r);
+                        let head = [0, 1 << 15, u64::from(self.funcs[*f as usize].ty.0), rel(V::Func(*f))];
+                        w.record_tail(34, &head, args.iter().map(|&a| rel(a)));
                     }
                     Op::Phi(incoming) => {
                         r.clear();
@@ -1179,10 +1165,7 @@ impl Module {
                         w.record(16, &r);
                     }
                     Op::Gep(ty, p, idx) => {
-                        r.clear();
-                        r.extend([0, u64::from(ty.0), rel(*p)]);
-                        r.extend(idx.iter().map(|&i| rel(i)));
-                        w.record(43, &r);
+                        w.record_tail(43, &[0, u64::from(ty.0), rel(*p)], idx.iter().map(|&i| rel(i)));
                     }
                     // Alignment 4 (log2 + 1), not volatile.
                     Op::Load(p) => w.record(20, &[rel(*p), u64::from(inst.ty.0), 3, 0]),
@@ -1288,10 +1271,6 @@ fn successors(term: Option<Term>) -> Succs {
     }
 }
 
-fn chars(s: &str) -> Vec<u64> {
-    s.bytes().map(u64::from).collect()
-}
-
 /// LLVM's signed VBR operand: magnitude shifted left, sign in bit 0.
 fn signed(v: i64) -> u64 {
     if v >= 0 {
@@ -1301,13 +1280,15 @@ fn signed(v: i64) -> u64 {
     }
 }
 
+// Direct byte output and nested-block fixture adapted from larpcity/larp
+// f2cb0c1de7 by ilovetoscam (GPL-3.0), modified for NOVA Next 10.
 /// The bitstream: little-endian 32-bit words filled from bit 0.
 #[derive(Default)]
 struct Writer {
-    words: Vec<u32>,
+    bytes: Vec<u8>,
     cur: u64,
     bits: u32,
-    /// Per open block: abbreviation width, index of its length word.
+    /// Per open block: abbreviation width, byte offset following its length word.
     stack: Vec<(u32, usize)>,
 }
 
@@ -1321,7 +1302,7 @@ impl Writer {
         self.cur |= v << self.bits;
         self.bits += width;
         while self.bits >= 32 {
-            self.words.push(self.cur as u32);
+            self.bytes.extend_from_slice(&(self.cur as u32).to_le_bytes());
             self.cur >>= 32;
             self.bits -= 32;
         }
@@ -1338,7 +1319,7 @@ impl Writer {
 
     fn align(&mut self) {
         if self.bits > 0 {
-            self.words.push(self.cur as u32);
+            self.bytes.extend_from_slice(&(self.cur as u32).to_le_bytes());
             self.cur = 0;
             self.bits = 0;
         }
@@ -1355,36 +1336,90 @@ impl Writer {
         self.vbr(id, 8);
         self.vbr(u64::from(width), 4);
         self.align();
-        self.words.push(0);
-        self.stack.push((width, self.words.len()));
+        self.bytes.extend_from_slice(&[0; 4]);
+        self.stack.push((width, self.bytes.len()));
     }
 
     fn exit(&mut self) {
         self.emit(0, self.width()); // END_BLOCK
         self.align();
         let (_, start) = self.stack.pop().expect("open block");
-        self.words[start - 1] = (self.words.len() - start) as u32;
+        let words = ((self.bytes.len() - start) / 4) as u32;
+        self.bytes[start - 4..start].copy_from_slice(&words.to_le_bytes());
     }
 
     /// An unabbreviated record.
     fn record(&mut self, code: u64, ops: &[u64]) {
+        self.record_tail(code, ops, std::iter::empty());
+    }
+
+    fn record_bytes(&mut self, code: u64, prefix: &[u64], bytes: &[u8]) {
+        self.record_tail(code, prefix, bytes.iter().copied().map(u64::from));
+    }
+
+    fn record_tail(&mut self, code: u64, prefix: &[u64], tail: impl ExactSizeIterator<Item = u64>) {
         self.emit(3, self.width());
         self.vbr(code, 6);
-        self.vbr(ops.len() as u64, 6);
-        for &o in ops {
+        self.vbr((prefix.len() + tail.len()) as u64, 6);
+        for &o in prefix {
+            self.vbr(o, 6);
+        }
+        for o in tail {
             self.vbr(o, 6);
         }
     }
 
     fn finish(mut self) -> Vec<u8> {
         self.align();
-        self.words.iter().flat_map(|w| w.to_le_bytes()).collect()
+        self.bytes
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn nova_writer_preserves_nested_block_lengths_and_tail_padding() {
+        let mut writer = Writer::default();
+        writer.bytes(b"BC\xc0\xde");
+        writer.enter(8, 3);
+        writer.record(2, &[0, 31, 32, u64::MAX]);
+        writer.enter(12, 4);
+        writer.record_bytes(6, &[7], b"dx.op");
+        writer.exit();
+        writer.record(4, &[17, 63, 64]);
+        writer.exit();
+        writer.emit(5, 3);
+
+        assert_eq!(
+            writer.finish(),
+            [
+                0x42, 0x43, 0xc0, 0xde, 0x21, 0x0c, 0x00, 0x00, 0x0b, 0x00, 0x00, 0x00,
+                0x13, 0x08, 0xe0, 0x03, 0x83, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+                0xff, 0xff, 0x27, 0x0c, 0x04, 0x00, 0x00, 0x00, 0x03, 0x00, 0x00, 0x00, 0x63,
+                0x18, 0x07, 0x39, 0xe0, 0x83, 0x1b, 0xbc, 0x03, 0x3c, 0x00, 0x00, 0x23,
+                0x86, 0xe8, 0x0f, 0x40, 0x01, 0x00, 0x00, 0x05, 0x00, 0x00, 0x00,
+            ],
+        );
+    }
+
+    #[test]
+    fn nova_streamed_records_match_flat_operands() {
+        let mut flat = Writer::default();
+        let mut streamed = Writer::default();
+        let data: Vec<u8> = (0..=255).cycle().take(1025).collect();
+        for len in [0, 1, 29, 30, 31, 32, 33, 255, 1022, 1023, 1024, 1025] {
+            let prefix = [u64::MAX, 32];
+            let mut ops = prefix.to_vec();
+            ops.extend(data[..len].iter().copied().map(u64::from));
+            flat.record(6, &ops);
+            streamed.record_bytes(6, &prefix, &data[..len]);
+            flat.record(34, &ops);
+            streamed.record_tail(34, &[], ops.iter().copied());
+        }
+        assert_eq!(flat.finish(), streamed.finish());
+    }
 
     fn make_module_with_discard() -> (Module, V) {
         let mut m = Module::default();

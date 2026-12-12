@@ -346,3 +346,18 @@ before timing. Windows tests run all three opcodes with dynamic operands
 and both settings on and off. Check packed material values, shadows and
 reflections against Next 08. Drivers can fold the old and new expressions
 to identical machine code. Radeon performance remains unmeasured.
+
+## Next 10 — DXIL serialization
+
+Adapted direct little-endian byte output and the nested-block test from
+[ilovetoscam's GPL-3.0 change](https://github.com/larpcity/larp/commit/f2cb0c1de7).
+NOVA also streams symbol names, metadata, aggregate constants, calls and
+pointer index operands directly into records. The writer reserves a starting
+buffer based on instruction count and no longer copies a second full
+bitstream on completion.
+
+This changes compiler bookkeeping only. No shader semantics or renderer
+settings change. Source-based cache invalidation remains active, so warm
+each build separately. Use Next 09 to compare cold compilation runs.
+Windows CI checks nested block lengths, tail padding and variable-length
+record boundaries alongside shader execution tests.
