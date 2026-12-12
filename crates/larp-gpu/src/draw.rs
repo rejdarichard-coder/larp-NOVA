@@ -5323,7 +5323,11 @@ impl State {
             Described::Persistent(i) => tablefill::writes(i),
             _ => 0,
         };
+        let complete = |b: &Built| crate::nova_bind::complete(
+            b.count, b.entries.len(), b.records.len(), b.words.len(), b.at.len(),
+        );
         let stands = built.made
+            && complete(built)
             && built.part == self.part
             && built.list == list.id()
             && built.live == self.live.serial()
@@ -5361,6 +5365,7 @@ impl State {
             const SHAPE: u32 = tablefill::INDEX | 3 << tablefill::CLASS_SHIFT;
             let from_before = from_before
                 && count == built.count
+                && complete(built)
                 && built.entries.len() == built.before.len()
                 && built.entries.iter().zip(&built.before).all(|(e, old)| (e ^ old) & SHAPE == 0);
             if !from_before {

@@ -68,3 +68,52 @@ mod tests {
         }
     }
 }
+
+// ReVictory-RDNA3 cc28bd6b8 and 68017d430: an interrupted build can
+// have the same layout but incomplete supporting arrays. A zero-count
+// table still has one null descriptor word.
+pub(crate) fn complete(
+    count: u32,
+    entries: usize,
+    records: usize,
+    words: usize,
+    places: usize,
+) -> bool {
+    entries == records && words == count.max(1) as usize && places == words
+}
+
+#[test]
+fn nova_descriptor_reuse_needs_all_backing_arrays() {
+    assert!(complete(0, 0, 0, 1, 1));
+    assert!(complete(128, 4, 4, 128, 128));
+    for size in [0, 1, 3, 5, 127, 129] {
+        assert!(!complete(128, 4, size, 128, 128));
+        assert!(!complete(128, 4, 4, size, 128));
+        assert!(!complete(128, 4, 4, 128, size));
+    }
+}
+
+// Synthetic payload accounting only. Start with 32 known zero words.
+// Every eighth allocation uses CBV alignment, the rest are raw lists.
+#[test]
+fn nova_synthetic_mixed_payload() {
+    let mut used = [0u64; 2];
+    let mut submitted = 0;
+    let mut old = vec![0u32; 32];
+    for i in 0..65536usize {
+        let raw = i % 8 != 0;
+        let n = if raw { 4 * (1 + (i * 19) % 32) } else { 256 };
+        for j in 0..2 {
+            used[j] = span(used[j], n as u64, j == 1 && raw).unwrap().end;
+        }
+        let mut new = old.clone();
+        new[i % 32] += 1;
+        new[(i + 1) % 32] += 1;
+        let r = changed(Some(&old), &new);
+        submitted += r.len();
+        old[r.clone()].copy_from_slice(&new[r]);
+        assert_eq!(old, new);
+    }
+    assert_eq!(used, [16_777_216, 6_815_692]);
+    assert_eq!(submitted, 192_512);
+}

@@ -86,6 +86,15 @@ jobs:
           $result = Get-Content "$bin/nova-gpu-*.txt" -Raw
           if (!$result -or $result -notmatch '123 frames' -or $result -match 'unrelated') { throw 'Capture filter failed' }
 
+          Copy-Item tools/benchmark.ps1 $bin
+          ('NOVA ' + ('a' * 40)) | Set-Content "$env:RUNNER_TEMP/NOVA-BUILD.txt"
+          @('ignored', 'bad NOVA_BENCH_V1 ,', 'log NOVA_BENCH_V1 1,5000000,125,25.000,50.000,40000,40000,40000,40000,0,0,0,0,0',
+            'log NOVA_BENCH_V1 2,5000000,3,0.600,,100000,4850000,4850000,4850000,2,1,1,1,1') | Set-Content $log
+          & "$bin/benchmark.ps1" -LogPath $log
+          $rows = @(Import-Csv "$bin/nova-bench-*.csv")
+          if ($rows.Count -ne 2 -or $rows[0].host_present_fps -ne '25.000' -or $rows[0].xess_sent_fps -ne '50.000' -or
+              $rows[1].xess_sent_fps -or $rows[1].unknown_status -ne '1') { throw 'Benchmark capture failed' }
+
       - name: Assemble and verify Windows candidate
         shell: pwsh
         run: |

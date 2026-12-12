@@ -304,3 +304,30 @@ Compare to 5afec70. Set either control to '0' in bin/nova.ps1 and restart.
 Check texture selection, moving objects, menus and transitions between
 interiors and exteriors. A reduction in command payload does not establish
 an FPS gain. No shader translation changes are required by these switches.
+
+## NOVA Next 08 — benchmark launcher and descriptor consistency
+
+Use benchmark.cmd with XeSS 2x for a measurement run. It launches the
+same game configuration without LARP_CARD_TIMES. After exit, look in
+logs for nova-bench-*.csv. The normal launcher keeps this capture off.
+Use profile.cmd separately for GPU work breakdowns.
+
+Every complete window spans at least five seconds of host present
+intervals. The partial final window is omitted. Load screens and pauses
+remain in the data. Warm each build first and compare equivalent windows
+of the same route, keeping 4K output, RT and FSR Balanced unchanged.
+
+* host_present_fps counts intervals between completed application presents.
+  xess_sent_fps uses the picture count reported by Intel, including generated
+  pictures. A missing status leaves this field blank for the whole window.
+  Neither reading measures physical monitor scanout.
+* p50_us, p95_us, p99_us and max_us are host intervals in microseconds.
+  Divide by 1000 for milliseconds. Percentiles use nearest rank.
+* single_picture counts one-picture presents. unknown_status counts failed
+  status queries and fg_errors counts negative interpolation results.
+
+The list reuse checks follow ReVictory-RDNA3 cc28bd6b8 and 68017d430.
+Incomplete record, word or placement arrays trigger a complete rebuild.
+For a reproducible CPU-only example see nova_synthetic_mixed_payload in
+nova_bind.rs. This measures logical bytes and dwords, excluding chunk
+boundaries, driver overhead and GPU execution.

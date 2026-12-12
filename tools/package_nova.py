@@ -39,6 +39,9 @@ def package(base, sdk, destination):
                     b"if ($env:LARP_CARD_TIMES -eq '1') {\r\n"
                     b"    try { & (Join-Path $bin 'capture.ps1') -LogPath $log }\r\n"
                     b"    catch { Write-Warning $_ }\r\n"
+                    b"} elseif ($env:NOVA_BENCH -eq '1') {\r\n"
+                    b"    try { & (Join-Path $bin 'benchmark.ps1') -LogPath $log }\r\n"
+                    b"    catch { Write-Warning $_ }\r\n"
                     b"}\r\n" + end
                 ))
             if name == "options.ini":
@@ -53,6 +56,8 @@ def package(base, sdk, destination):
         out.write("tools/nova.ps1", "bin/nova.ps1")
         out.write("tools/capture.ps1", "bin/capture.ps1")
         out.write("tools/profile.cmd", "profile.cmd")
+        out.write("tools/benchmark.cmd", "benchmark.cmd")
+        out.write("tools/benchmark.ps1", "bin/benchmark.ps1")
         for folder in (shaders, shaders / "uncapped"):
             for line in Path("shaders/replace/nova.txt").read_text().splitlines():
                 name = line.split()[0] + ".dxil"
@@ -75,7 +80,7 @@ def package(base, sdk, destination):
     with ZipFile(destination) as result:
         if result.testzip() or result.read("bin/larp.exe") != binary.read_bytes():
             raise ValueError("Archive verification failed")
-        for item in ["launcher.cmd", "series-s.cmd", "series-x.cmd", "bin/D3D12/D3D12Core.dll",
+        for item in ["benchmark.cmd", "bin/benchmark.ps1", "launcher.cmd", "series-s.cmd", "series-x.cmd", "bin/D3D12/D3D12Core.dll",
                      "bin/fsr/amd_fidelityfx_upscaler_dx12.dll", "shader-replace/456f02b52910aabc.pixel.dxil",
                      "shader-replace/uncapped/2dc364df5d3278b8.compute.dxil"]:
             if not result.getinfo(item).file_size:

@@ -257,6 +257,7 @@ struct Running {
     /// The frame id last given to `xellSleep`.
     slept: Option<u32>,
     meter: Meter,
+    benchmark: Option<crate::nova_bench::Window>,
 }
 
 /// What a log line every 5 s says of the presents through Intel's swap chain: the times between them, the pictures
@@ -419,7 +420,11 @@ pub(crate) fn swap_chain(
     );
     let timing = std::env::var("LARP_NEXT_XEFG_TIME").as_deref() == Ok("1");
     let history = std::env::var("LARP_NEXT_XEFG_HISTORY").as_deref() == Ok("1");
+    let benchmark = (std::env::var("NOVA_BENCH").as_deref() == Ok("1")
+        && std::env::var("LARP_CARD_TIMES").as_deref() != Ok("1"))
+        .then(crate::nova_bench::Window::default);
     *held() = Some(Running {
+        benchmark,
         fg, xell, id: 0, flags, enabled: false, previous: None, timing, history, slept: None, meter: Meter::new(),
     });
     PRESENTS.store(true, Relaxed);
@@ -580,12 +585,19 @@ pub(crate) fn after_present() {
     let Some(api) = api() else { return };
     let mut status = PresentStatus::default();
     // SAFETY: live contexts and room for the answer.
-    unsafe {
+    let result = unsafe {
         (api.xell_marker)(r.xell, r.id, XELL_PRESENT_END);
-        (api.last_status)(r.fg, &mut status);
-    }
+        (api.last_status)(r.fg, &mut status)
+    };
     r.id = r.id.wrapping_add(1);
+    let last = r.meter.last;
     r.meter.presented(status.frames_presented);
+    if let (Some(window), Some(before), Some(now)) = (&mut r.benchmark, last, r.meter.last) {
+        let sample = (result == SUCCESS).then_some((status.frames_presented, status.frame_gen_result < 0));
+        if let Some(row) = window.sample(now.duration_since(before).as_micros() as u64, sample) {
+            tracing::info!("NOVA_BENCH_V1 {row}");
+        }
+    }
     // The next frame starts here on the presenting thread: XeLL's wait for it.
     sleep(api, r);
     if r.enabled && status.frame_gen_result < 0 {

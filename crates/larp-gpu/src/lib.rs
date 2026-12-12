@@ -32,6 +32,7 @@ mod sparse;
 pub mod cardmem;
 mod nova_next;
 mod nova_bind;
+mod nova_bench;
 mod nova_rt;
 mod xefg_next;
 mod hostmem;
