@@ -71,3 +71,29 @@ the newest logs/nova-gpu-*.txt. It contains selected timing and replacement
 lines. The profiling switch lasts for that launcher's child processes only.
 Close it and reopen launcher.cmd for unprofiled play. No files are sent
 automatically. The next launch overwrites play.log as usual.
+
+## Submission, streaming and half conversion after e59e1d6
+
+Keep e59e1d6 in its own directory while testing. In bin/nova.ps1 set any
+of the following to '0' and restart to compare individual changes.
+
+| Switch | Work changed | What to compare |
+| --- | --- | --- |
+| LARP_NOVA_RNE | A single FP32 add rounds to the half grid, then integer arithmetic packs the result. Toward-zero conversion stays unchanged. | Warm shader caches separately. Check smooth gradients, highlights, transparencies, shadows and reflections. With this off, LARP_COMPACT_HALF still selects the previous integer variant. |
+| LARP_NOVA_COPY_PLAN | Bypass sorting for ordered nonoverlapping uploads to one destination. Combine coverage and insertion for overlapping uploads. | Drive through dense areas and check missing geometry or texture corruption. Off restores sorting and separate interval operations. |
+| LARP_NOVA_SCRATCH_BINS | Reuse command-list upload buffers by size, keeping the 128 MiB shared cap. | Compare CPU preparation and long frames with the former mixed list. |
+| LARP_NOVA_MIP_TRIM | Recheck the frame under the mip lock, skipping later submission checks in that frame. | Monitor retained mip bytes and VRAM through repeated streaming. |
+| LARP_NOVA_MIP_READ | Retain the immutable upload allocation while copying rows outside the shared store lock. | Check streaming stalls and textures on transitions. The GPU readback path is unchanged. |
+
+The half conversion uses no native FP16 instructions and requires no new
+device feature. The cache keys include its global switch and path revision.
+The repository's existing source-hash fallback applies until the translation
+manifest is regenerated with a verified corpus. A cold first run is expected.
+No hardware speedup has been established.
+
+Upstream GPL sources adapted for this build include larpcity/larp
+[4ae1b2727](https://github.com/larpcity/larp/commit/4ae1b2727) by KelboLive
+and ExzoTikStyle, [ee001067](https://github.com/larpcity/larp/commit/ee001067)
+by gaoxin and xinxin, [af15a7e6a](https://github.com/larpcity/larp/commit/af15a7e6a)
+and [15b2254a8](https://github.com/larpcity/larp/commit/15b2254a8) by Anon0ne,
+and [13d9b4f15](https://github.com/larpcity/larp/commit/13d9b4f15) by o w s.

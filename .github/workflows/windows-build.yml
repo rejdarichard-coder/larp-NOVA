@@ -57,10 +57,11 @@ jobs:
       - name: Test rounding, optimizer and container keys
         shell: pwsh
         env:
+          LARP_NOVA_RNE: '1'
           LARP_COMPACT_HALF: '1'
           LARP_REFLECTION_RCP: '1'
         run: |
-          cargo test --locked --release -p larp-shader --lib -- compact_half_matches rcp_tests nova_
+          cargo test --locked --release -p larp-shader --lib -- compact_half_matches rcp_tests rne_tests nova_ --nocapture
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Verify diagnostic capture and normal launch defaults

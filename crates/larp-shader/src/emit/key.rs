@@ -50,6 +50,7 @@ pub const REVISIONS: &[(&str, u32)] = &[
     // all other programs retain non-uniform handles (`lower::Lower::split_join`).
     ("amd_split_joins", 2),
     ("compact_half", 1),
+    ("nova_rne", 1),
     ("reflection_rcp", 1),
 ];
 
@@ -66,7 +67,8 @@ fn takes(name: &str) -> bool {
         "mesh_counts_exact" => lower::mesh_counts_exact(),
         "mesh_edge_flags" => super::mesh_edge_flags(),
         "amd_split_joins" => lower::host_is_amd(),
-        "compact_half" => super::compact_half_rounding(),
+        "compact_half" => !lower::nova_rne() && super::compact_half_rounding(),
+        "nova_rne" => lower::nova_rne(),
         "reflection_rcp" => lower::reflection_rcp(),
         _ => true,
     }

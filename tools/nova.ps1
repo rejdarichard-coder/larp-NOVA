@@ -11,6 +11,11 @@ $env:LARP_REFLECTION_RCP = '1'
 $env:LARP_SCRATCH_MID = '1'
 $env:LARP_DOF_BATCH = '1'
 $env:LARP_GI_FAST = '1'
+$env:LARP_NOVA_RNE = '1'
+$env:LARP_NOVA_COPY_PLAN = '1'
+$env:LARP_NOVA_SCRATCH_BINS = '1'
+$env:LARP_NOVA_MIP_TRIM = '1'
+$env:LARP_NOVA_MIP_READ = '1'
 
 # launch.ps1 clears LARP_* before this file runs. Only the diagnostic
 # launcher sets NOVA_PROFILE for its own process tree.

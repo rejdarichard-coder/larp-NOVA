@@ -18,6 +18,7 @@ $build = Join-Path $PSScriptRoot '..\NOVA-BUILD.txt'
 @(
     Get-Content -LiteralPath $build
     "DoF batch=$env:LARP_DOF_BATCH GI fast=$env:LARP_GI_FAST"
+    "RNE=$env:LARP_NOVA_RNE copy=$env:LARP_NOVA_COPY_PLAN bins=$env:LARP_NOVA_SCRATCH_BINS trim=$env:LARP_NOVA_MIP_TRIM read=$env:LARP_NOVA_MIP_READ"
     $rows
 ) | Set-Content -LiteralPath $file -Encoding UTF8
 Write-Host "GPU timing saved to $file"
