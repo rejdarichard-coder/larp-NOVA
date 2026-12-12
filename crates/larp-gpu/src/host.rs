@@ -3006,6 +3006,36 @@ const SCRATCH_CHUNK: u64 = 4 << 20;
 /// lists put a few constants or a rectangle's corners there, and every
 /// list that did took 4 MiB of the PC's memory for it.
 const SCRATCH_FIRST: u64 = 256 << 10;
+
+// Adapted from vanya890, larpcity/larp 7605b3868. A medium list can
+// retain 3 MiB less. A list growing past it may need one extra allocation.
+fn scratch_tier(previous: Option<u64>, len: u64, intermediate: bool) -> u64 {
+    const MID: u64 = 1 << 20;
+    match previous {
+        None if len <= SCRATCH_FIRST => SCRATCH_FIRST,
+        None | Some(SCRATCH_FIRST) if intermediate && len <= MID => MID,
+        _ => SCRATCH_CHUNK,
+    }
+}
+
+#[test]
+fn nova_scratch_growth_preserves_capacity_and_rollback() {
+    let mid = 1 << 20;
+    for prev in [None, Some(SCRATCH_FIRST), Some(mid), Some(SCRATCH_CHUNK)] {
+        for len in (256..=SCRATCH_CHUNK).step_by(256) {
+            let old = if prev.is_none() && len <= SCRATCH_FIRST { SCRATCH_FIRST } else { SCRATCH_CHUNK };
+            assert_eq!(scratch_tier(prev, len, false), old);
+            let size = scratch_tier(prev, len, true);
+            assert!(size >= len && size <= old);
+            if prev >= Some(mid) {
+                assert_eq!(size, SCRATCH_CHUNK);
+            }
+        }
+    }
+    assert_eq!(scratch_tier(None, SCRATCH_FIRST + 256, true), mid);
+    assert_eq!(scratch_tier(Some(SCRATCH_FIRST), mid, true), mid);
+}
+
 /// The most bytes of chunks kept while no list holds them.
 const SPARE_MOST: u64 = 128 << 20;
 
@@ -11423,11 +11453,9 @@ impl HostList {
             (s.current, s.used) = (s.current + 1, 0);
         }
         if s.current == s.chunks.len() {
-            let size = if s.chunks.is_empty() && len <= SCRATCH_FIRST {
-                SCRATCH_FIRST
-            } else {
-                SCRATCH_CHUNK
-            };
+            static MID: OnceLock<bool> = OnceLock::new();
+            let intermediate = *MID.get_or_init(|| std::env::var("LARP_SCRATCH_MID").is_ok_and(|v| v == "1"));
+            let size = scratch_tier(s.chunks.last().map(|c| c.1), len, intermediate);
             let chunk = take_chunk(host, size)?;
             s.chunks.push((chunk, size));
             s.used = 0;
