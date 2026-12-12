@@ -427,3 +427,23 @@ bin/nova.ps1 and restart to compare with the corresponding Next 12 path.
 
 These changes do not remove the required back buffer copy, change the
 upscaler or alter the lifetime of XeSS inputs. No Radeon result is assumed.
+
+## Next 14 — staged descriptor cleanup
+
+Inspired by the incremental cleanup in [larp-xmem 52c66d9ff](https://github.com/yobson1/larp-xmem/commit/52c66d9ff).
+NOVA uses contiguous sections within every populated page. On consecutive
+frames LARP_NEXT_SWEEP examines 1,024 of 4,096 slots per page, rotating
+through all four sections in the original four-frame period. A missed
+interval catches up at the next sweep, capped at a single full pass.
+The last-use threshold and busy-entry checks remain in place.
+
+LARP_NEXT_RETIRE_BATCH collects removed views until the entry locks are
+released, retaining strong references until the existing retirement queue
+assigns a common serial. The batch is limited to a single page. A later
+serial may extend retention. It cannot shorten the required lifetime.
+
+Both changes run only on Radeon. Set either option to '0' in bin/nova.ps1
+and restart for independent rollback. Compare p95 and p99 on a warmed
+traversal with frequent camera turns and watch descriptor pressure.
+The slot counts describe scheduling work only. No hardware measurements
+have been made.

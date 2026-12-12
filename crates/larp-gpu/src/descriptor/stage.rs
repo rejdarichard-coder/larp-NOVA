@@ -2121,22 +2121,47 @@ fn range(view: &View) -> Option<(u64, u64)> {
     }
 }
 
-/// Every [`SWEEP_FRAMES`] frames: lets go of the kept views no list used
-/// for [`IDLE_FRAMES`] frames and of those that answer no more, and ends
-/// the sets of threads that make views no more. Called before a submission
-/// starts, by the thread that submits.
+// Inspired by yobson1/larp-xmem 52c66d9ff (GPL-3.0). NOVA divides each
+// page, so sparse tables and changing page counts cannot skip a slot.
+// Two ranges cover wraparound. Missing a whole period visits each slot once.
+fn sweep_ranges(last: u64, frame: u64, spread: bool) -> [std::ops::Range<usize>; 2] {
+    let elapsed = frame.saturating_sub(last);
+    if elapsed >= SWEEP_FRAMES {
+        return [0..PAGE, 0..0];
+    }
+    if !spread {
+        return [0..0, 0..0];
+    }
+    let boundary = |part: u64| (part as usize * PAGE) / SWEEP_FRAMES as usize;
+    let first = last % SWEEP_FRAMES;
+    let end = first + elapsed;
+    [boundary(first)..boundary(end.min(SWEEP_FRAMES)), 0..boundary(end.saturating_sub(SWEEP_FRAMES))]
+}
+
+/// Called by the submitter. Shared sets and per-thread mines keep their
+/// four-frame cadence. View eligibility still uses the actual last-use frame.
 pub(crate) fn sweep() {
     static SWEPT: AtomicU64 = AtomicU64::new(0);
+    static SPREAD: OnceLock<bool> = OnceLock::new();
+    static BATCH: OnceLock<bool> = OnceLock::new();
     let frame = crate::frame::current();
     let last = SWEPT.load(Relaxed);
-    if frame < last + SWEEP_FRAMES || SWEPT.compare_exchange(last, frame, Relaxed, Relaxed).is_err() {
+    if frame <= last {
         return;
     }
+    let spread = crate::nova_next::enabled("LARP_NEXT_SWEEP", &SPREAD);
+    let ranges = sweep_ranges(last, frame, spread);
+    if ranges[0].is_empty() || SWEPT.compare_exchange(last, frame, Relaxed, Relaxed).is_err() {
+        return;
+    }
+    let batch = crate::nova_next::enabled("LARP_NEXT_RETIRE_BATCH", &BATCH);
+    let mut pending = Vec::new();
     let now = frame + 1;
     for (table, ranged, let_go) in [(&TABLE, &RANGED, N::LetGo), (&PLACED_TABLE, &RANGED_ENTRIES, N::LetGoPlaced)] {
         for (p, page) in table.0.iter().enumerate() {
             let Some(page) = page.get() else { continue };
-            for (n, e) in page.iter().enumerate() {
+            for n in ranges[0].clone().chain(ranges[1].clone()) {
+                let e = &page[n];
                 let used = e.used.load(Relaxed);
                 if used == 0 {
                     continue;
@@ -2159,14 +2184,27 @@ pub(crate) fn sweep() {
                 e.view.store(std::ptr::null_mut(), Release);
                 if let Some(kept) = held.take() {
                     count(let_go);
-                    retire(Ended::Kept(kept));
+                    if batch {
+                        pending.push(Ended::Kept(kept));
+                    } else {
+                        retire(Ended::Kept(kept));
+                    }
                 }
                 // Under the entry's lock: a making of it inserts its range so.
                 if let Some(ranged) = ranged.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
                     ranged.remove((p * PAGE + n) as u32);
                 }
             }
+            // Strong references bridge removal to retirement. A later
+            // submission stamp can only extend a view's lifetime. Bound
+            // the batch to one page and drop all entry locks first.
+            if !pending.is_empty() {
+                retire_all(pending.drain(..));
+            }
         }
+    }
+    if spread && last / SWEEP_FRAMES == frame / SWEEP_FRAMES {
+        return;
     }
     for shared in &SHARED {
         // (Retired and let go after the locks.)
@@ -2552,4 +2590,32 @@ pub(crate) fn line(frames: f64) {
         per(N::EndedSets.into()),
     );
     ways::line(frames);
+}
+
+#[test]
+fn nova_sweep_visits_each_entry_once_per_period() {
+    for start in 0..SWEEP_FRAMES {
+        let mut hits = [0u8; PAGE];
+        for frame in start + 1..=start + SWEEP_FRAMES {
+            let ranges = sweep_ranges(frame - 1, frame, true);
+            assert_eq!(ranges.iter().map(|r| r.len()).sum::<usize>(), PAGE / SWEEP_FRAMES as usize);
+            for n in ranges.into_iter().flatten() {
+                hits[n] += 1;
+            }
+        }
+        assert!(hits.iter().all(|&count| count == 1));
+        for gap in 0..=2 * SWEEP_FRAMES {
+            let mut visited = [false; PAGE];
+            for n in sweep_ranges(start, start + gap, true).into_iter().flatten() {
+                assert!(!visited[n]);
+                visited[n] = true;
+            }
+            for (n, hit) in visited.into_iter().enumerate() {
+                let phase = (n * SWEEP_FRAMES as usize / PAGE) as u64;
+                assert_eq!(hit, (start..start + gap).any(|i| i % SWEEP_FRAMES == phase));
+            }
+            let old = sweep_ranges(start, start + gap, false);
+            assert_eq!(old.into_iter().flatten().count(), if gap >= SWEEP_FRAMES { PAGE } else { 0 });
+        }
+    }
 }

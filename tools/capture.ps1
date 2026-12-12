@@ -27,6 +27,7 @@ $build = Join-Path $PSScriptRoot '..\NOVA-BUILD.txt'
     Get-Content -LiteralPath $build
     "DoF batch=$env:LARP_DOF_BATCH GI fast=$env:LARP_GI_FAST"
     "Presentation batch=$env:LARP_NEXT_FG_BATCH direct=$env:LARP_NEXT_DIRECT_PRESENT UI=$env:LARP_NEXT_UI_LOAD"
+    "Staged descriptor sweep=$env:LARP_NEXT_SWEEP retirement batch=$env:LARP_NEXT_RETIRE_BATCH"
     "XeFG region=$env:LARP_NEXT_FG_REGION residency=$env:LARP_NEXT_FG_RESIDENCY"
     "XeFG timing=$env:LARP_NEXT_XEFG_TIME history=$env:LARP_NEXT_XEFG_HISTORY"
     "List packing=$env:LARP_NEXT_PACK_LISTS root delta=$env:LARP_NEXT_ROOT_DELTA"
